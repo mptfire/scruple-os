@@ -1,0 +1,10 @@
+[Unit]
+Description=Run ScrupleOS Telemetry Collector every 60s
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=60s
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

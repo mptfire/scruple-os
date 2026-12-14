@@ -1,0 +1,31 @@
+services:
+  scruple-os:
+    build: .
+    container_name: scruple-os
+    restart: unless-stopped
+    user: "1000:1000"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - ./data:/data
+    environment:
+      # Default server mode requires SCRUPLE_OS_ALLOWED_NPUBS=npub1... (fail-closed).
+      # For local-only testing on 127.0.0.1:8787 without Nostr auth:
+      #   SCRUPLE_OS_MODE=local SCRUPLE_OS_UNSAFE_LAN_NO_AUTH=true docker compose up -d
+      SCRUPLE_OS_MODE: "${SCRUPLE_OS_MODE:-server}"
+      SCRUPLE_OS_DEPLOY_TARGET: "${SCRUPLE_OS_DEPLOY_TARGET:-local}"
+      SCRUPLE_OS_BIND: "0.0.0.0"
+      SCRUPLE_OS_PORT: "8787"
+      SCRUPLE_OS_UNSAFE_LAN_NO_AUTH: "${SCRUPLE_OS_UNSAFE_LAN_NO_AUTH:-false}"
+      SCRUPLE_OS_AUTH_MODE: "${SCRUPLE_OS_AUTH_MODE:-nostr}"
+      SCRUPLE_OS_ALLOWED_NPUBS: "${SCRUPLE_OS_ALLOWED_NPUBS:-}"
+      SCRUPLE_OS_EXPECTED_URL: "${SCRUPLE_OS_EXPECTED_URL:-}"
+      SCRUPLE_OS_BEHIND_TLS: "${SCRUPLE_OS_BEHIND_TLS:-false}"
+      SCRUPLE_OS_LOG_DIR: "/data/logs"

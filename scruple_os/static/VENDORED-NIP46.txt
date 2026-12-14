@@ -1,0 +1,8 @@
+Vendored NIP-46 Browser Bundle
+Bundle: scruple_os/static/nip46.bundle.js
+Entry: scripts/nip46-entry.mjs
+Libraries:
+  - nostr-tools@2.26.1 (nostr-tools/pure, nostr-tools/nip46)
+  - qrcode@1.5.4
+Format: IIFE browser minified (esbuild)
+SHA-256: c36cbd43e099a294e4369709186aa9cf199014acc4c2f3ca15c78a9f028a79b2

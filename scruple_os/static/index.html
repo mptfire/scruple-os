@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#8b5cf6">
+<title>ScrupleOS — XSL Fleet Dashboard</title>
+<link rel="icon" href="static/assets/favicon-32.png" type="image/png">
+<link rel="apple-touch-icon" href="static/assets/apple-touch-icon.png">
+<link rel="manifest" href="site.webmanifest">
+<link rel="stylesheet" href="static/brand.css">
+</head>
+<body>
+<div class="wrap">
+  <div id="bannerStale" class="banner stale">STALE — last telemetry <span id="staleAge">?</span></div>
+  <div id="bannerRegr" class="banner regr">CONFIG REGRESSION — <span id="regrReasons">?</span></div>
+  <div id="bannerSec" class="banner sec">SECURITY / TEMPLATE WARNING — <span id="secReasons">?</span></div>
+
+  <header>
+    <div class="brandwrap">
+      <img src="static/assets/logo.svg" alt="" class="brandlogo">
+      <h1>SCRUPLE<span>OS ℈</span></h1>
+    </div>
+    <span class="chip" id="chipMine">Idle</span>
+    <span class="spacer"></span>
+    <span id="clock">—</span>
+    <button id="refreshBtn" class="btn" type="button">Refresh</button>
+    <button id="configBtn" class="btn" type="button">Settings</button>
+    <button id="logoutBtn" class="btn hidden" type="button">Logout</button>
+  </header>
+
+  <div class="fleetbar" id="fleetBar"></div>
+
+  <div class="stack">
+    <div class="panel">
+      <div class="panelhead">
+        <h2>hashrate &amp; telemetry</h2>
+        <div class="ctrlgrp">
+          <div class="btngrp" id="styleGrp" aria-label="Chart style">
+            <button data-s="osc" class="on" type="button">Osc</button>
+            <button data-s="bars" type="button">Bars</button>
+            <button data-s="step" type="button">Step</button>
+          </div>
+          <div class="btngrp">
+            <button id="mHps" class="on" type="button">Hashrate</button>
+            <button id="mTemp" type="button">Temp</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="row">
+        <div class="big" id="hps">—</div>
+        <small id="hpsSub" class="dimtxt">—</small>
+        <span class="spacer"></span>
+        <div class="btngrp" id="rangeGrp">
+          <button data-h="1" type="button">1h</button>
+          <button data-h="6" class="on" type="button">6h</button>
+          <button data-h="24" type="button">24h</button>
+          <button data-h="168" type="button">7d</button>
+          <button data-h="720" type="button">30d</button>
+        </div>
+      </div>
+
+      <div id="chartBox" class="chartbox">
+        <div class="chart-head">
+          <span id="chartTitle">OSCILLOSCOPE · 6H</span>
+          <span id="chartHover" class="dimtxt">hover graph for sample</span>
+        </div>
+        <div class="chart-stage">
+          <canvas id="chartCanvas" class="chart-canvas" width="760" height="176" aria-label="Telemetry history graph"></canvas>
+        </div>
+        <div class="chart-axis">
+          <span id="axisStart">—</span>
+          <span id="axisMid">—</span>
+          <span id="axisEnd">—</span>
+        </div>
+      </div>
+
+      <div class="chartsum">
+        <div><span>AVERAGE</span><strong id="sumAvg">—</strong></div>
+        <div><span>PEAK</span><strong id="sumPeak">—</strong></div>
+        <div><span>LOWEST</span><strong id="sumMin">—</strong></div>
+        <div><span>COVERING</span><strong id="sumSpan">—</strong></div>
+      </div>
+
+      <div class="statcol">
+        <div class="stat"><div class="l">WORKERS</div><div class="v" id="stWorkers">—</div>
+          <div class="s" id="stWorkersSub">—</div></div>
+        <div class="stat"><div class="l">POWER / ENERGY</div><div class="v" id="stEff">—</div>
+          <div class="s" id="stWatts">—</div></div>
+        <div class="stat" id="statEvBox"><div class="l">HOURS &amp; EXPECTED</div><div class="v" id="stHoursToday">—</div>
+          <div class="s" id="stEvSub">—</div></div>
+        <div class="stat"><div class="l">BLOCKS / REWARDS</div><div class="v" id="stBlocks">—</div>
+          <div class="s" id="stRewards">—</div></div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="tabs">
+        <button id="tabWorkers" class="tabbtn on" type="button">Workers</button>
+        <button id="tabLedger" class="tabbtn" type="button">Blocks &amp; Payouts</button>
+        <button id="tabSecurity" class="tabbtn" type="button">Security &amp; Posture</button>
+      </div>
+      <div class="tabstage">
+        <div id="paneWorkers" class="tblwrap">
+          <table>
+            <thead><tr>
+              <th>Worker</th><th>Rig</th><th>Mode</th><th>Template</th>
+              <th>Transport</th><th>Hashrate</th><th>Threads</th><th>Shares / Blocks</th><th>Uptime / Last Seen</th><th>Today / Sched</th><th>Status</th>
+            </tr></thead>
+            <tbody id="workersBody"></tbody>
+          </table>
+        </div>
+        <div id="paneLedger" class="tblwrap hidden">
+          <table>
+            <thead><tr>
+              <th>Kind</th><th>Height</th><th>Status / Maturity</th><th>Amount</th><th>Age / Confs</th><th>TxID</th>
+            </tr></thead>
+            <tbody id="ledgerBody"></tbody>
+          </table>
+        </div>
+        <div id="paneSecurity" class="tblwrap hidden">
+          <table>
+            <thead><tr>
+              <th>Scope</th><th>Signal</th><th>Status</th><th>Detail</th>
+            </tr></thead>
+            <tbody id="secBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div class="grid-cards">
+      <div class="panel">
+        <div class="panelhead">
+          <h2>watch-only wallet &amp; rewards</h2>
+          <span class="pill" id="woTargetPill">—</span>
+        </div>
+        <div class="addrbar">
+          <span class="addrbar-lbl">payout address</span>
+          <code id="woPayoutAddr">—</code>
+        </div>
+        <dl class="kv">
+          <dt id="lblWoMature">mature spendable</dt><dd id="woMature">—</dd>
+          <dt id="lblWoImmature">immature coinbase</dt><dd id="woImmature">—</dd>
+          <dt id="lblWoTotal">total balance</dt><dd id="woTotal">—</dd>
+          <dt id="woExtraLabel">utxos / mined</dt><dd id="woUtxoPool">—</dd>
+        </dl>
+        <div id="woNoNodeNote" class="dimtxt hidden"></div>
+        <div class="matlist" id="matList"></div>
+      </div>
+
+      <div id="panelHealth" class="panel">
+        <div class="panelhead">
+          <h2 id="healthTitle">host health &amp; hardware</h2>
+          <div class="ctrlgrp">
+            <select id="healthTargetSel" class="selin" aria-label="Select host or worker"></select>
+            <span class="pill" id="tuningPill">—</span>
+          </div>
+        </div>
+        <div id="healthHostView">
+          <div class="health-summary">
+            <dl class="kv">
+              <dt>cpu model</dt><dd id="cpuModel" class="wrapval">—</dd>
+              <dt>miner uptime</dt><dd id="rigUptime">—</dd>
+            </dl>
+            <dl class="kv">
+              <dt>hours mined today</dt><dd id="hoursToday">—</dd>
+              <dt>electricity today</dt><dd id="kwhToday">—</dd>
+            </dl>
+            <div>
+              <div class="meterrow"><span class="k" id="lblTemp1">Temp</span>
+                <div class="bar" id="barTctl"><i class="meter-fill"></i></div><span id="vTctl" class="tempval">—</span></div>
+              <div class="meterrow"><span class="k" id="lblTemp2">Tccd</span>
+                <div class="bar" id="barTccd"><i class="meter-fill"></i></div><span id="vTccd" class="tempval">—</span></div>
+            </div>
+          </div>
+          <details id="tuningDetails" class="tuning-details">
+            <summary id="tuningSummary">Host Tuning Details (hugepages · governor · freq · mem · fan · warnings)</summary>
+            <div class="health-grid">
+              <dl class="kv">
+                <dt>hugepages</dt><dd id="hp">—</dd>
+                <dt>governor</dt><dd id="gov">—</dd>
+                <dt>load · mhz</dt><dd id="loadmhz">—</dd>
+              </dl>
+              <dl class="kv">
+                <dt>memory used</dt><dd id="memUsed">—</dd>
+                <dt>fan rpm</dt><dd id="fanRpm">—</dd>
+                <dt>expected 24h</dt><dd id="xslDay24">—</dd>
+              </dl>
+              <dl class="kv">
+                <dt>sensor driver</dt><dd id="sensorPill">—</dd>
+                <dt>total hashes</dt><dd id="totHashes">—</dd>
+                <dt>warnings</dt><dd id="warns">—</dd>
+              </dl>
+              <dl class="kv hidden" id="poolPanel">
+                <dt>pool / effort</dt><dd id="poolInfo">—</dd>
+                <dt>pool pending</dt><dd id="poolPend">—</dd>
+              </dl>
+            </div>
+          </details>
+        </div>
+        <div id="healthWorkerView" class="hidden">
+          <dl class="kv">
+            <dt>worker</dt><dd id="wkName" class="wrapval">—</dd>
+            <dt>pool / transport</dt><dd id="wkPool">—</dd>
+            <dt>miner client</dt><dd id="wkAgent">—</dd>
+            <dt>hashrate</dt><dd id="wkHps">—</dd>
+            <dt>shares</dt><dd id="wkShares">—</dd>
+            <dt>uptime / last seen</dt><dd id="wkUptime">—</dd>
+            <dt>hours mined today</dt><dd id="wkHours">—</dd>
+            <dt>share / best diff</dt><dd id="wkDiff">—</dd>
+          </dl>
+          <div id="wkNoSensorNote" class="dimtxt note-top"></div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panelhead">
+          <h2>chain, node &amp; epoch</h2>
+          <span class="pill" id="posturePill">—</span>
+        </div>
+        <dl class="kv">
+          <dt id="lblChEndpoint">node endpoint</dt><dd id="chEndpoint">—</dd>
+          <dt>height / last block</dt><dd id="chHeight">—</dd>
+          <dt>network / our share</dt><dd id="chNet">—</dd>
+          <dt>avg block time</dt><dd id="chBlockTime">—</dd>
+          <dt id="lblChMempool">mempool / peers</dt><dd id="chMempool">—</dd>
+        </dl>
+        <div class="epochbox">
+          <div class="epochmeta">
+            <span id="epLabel">RandomX epoch —</span>
+            <span id="epRem">—</span>
+          </div>
+          <div class="bar" id="epBar"><i class="meter-fill"></i></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="foot">
+    <span id="fresh">connecting…</span>
+    <button id="rawlink" class="link" type="button">raw JSON</button>
+    <span class="spacer"></span>
+    <span id="footInfo">watch-only</span>
+  </div>
+</div>
+
+<div id="gate" class="hidden">
+  <div class="gatebox">
+    <img src="static/assets/badge-128.png" alt="" class="gatebadge">
+    <h1>SCRUPLE<span>OS ℈</span></h1>
+    <p>Protected dashboard. Sign in with your whitelisted Nostr identity.</p>
+
+    <div id="loginTabs" class="logintabs hidden">
+      <button id="ltExt" class="btn on" type="button">Extension (NIP-07)</button>
+      <button id="ltQr" class="btn" type="button">Mobile QR (NIP-46)</button>
+      <button id="ltBunker" class="btn" type="button">Bunker URI</button>
+    </div>
+
+    <div id="lpExt">
+      <button id="signin" class="primarybtn" type="button">Sign in with Nostr Extension</button>
+    </div>
+
+    <div id="lpQr" class="hidden">
+      <img id="qrImg" alt="Nostr Connect QR">
+      <div id="qrUri">Generating Nostr Connect URI…</div>
+      <div class="flex-center">
+        <button id="qrRefresh" class="btn" type="button">New QR</button>
+        <button id="qrCancel" class="btn" type="button">Cancel</button>
+      </div>
+    </div>
+
+    <div id="lpBunker" class="hidden">
+      <input id="bunkerInput" class="input" type="text" placeholder="bunker://pubkey?relay=wss://... or name@domain" autocomplete="off">
+      <div class="flex-center">
+        <button id="bunkerSign" class="primarybtn" type="button">Connect &amp; Sign In</button>
+        <button id="bunkerCancel" class="btn" type="button">Cancel</button>
+      </div>
+    </div>
+
+    <div id="gateerr"></div>
+  </div>
+</div>
+
+<div id="rawModal" class="hidden" role="dialog" aria-modal="true" aria-label="Raw telemetry JSON">
+  <div class="modalcard">
+    <div class="modalhead">
+      <strong>Telemetry JSON</strong>
+      <button id="rawClose" class="btn" type="button">Close</button>
+    </div>
+    <pre id="rawPre"></pre>
+  </div>
+</div>
+
+<div id="cfgModal" class="hidden" role="dialog" aria-modal="true" aria-label="Dashboard Settings">
+  <div class="modalcard">
+    <div class="modalhead">
+      <strong>Dashboard Settings (Watch-Only · Zero Custody)</strong>
+      <button id="cfgClose" class="btn" type="button">Close</button>
+    </div>
+    <div class="cfg-form">
+      <div class="cfg-sec">
+        <h3>Watch-Only Scruple Wallets</h3>
+        <div id="setAddrList" class="addr-list"></div>
+        <div class="cfg-row">
+          <input id="setAddrInput" class="input" type="text" placeholder="xsl1:... or xsl1p... (public watch address only)" autocomplete="off">
+          <button id="setAddrAdd" class="btn" type="button">Add</button>
+        </div>
+      </div>
+      <div class="cfg-sec">
+        <h3>Pool Tracking &amp; Privacy</h3>
+        <label class="chkrow"><input id="setPoolMiner" type="checkbox"> Track pool workers on scruple.eu</label>
+        <label class="chkrow"><input id="setMaskAddr" type="checkbox"> Mask wallet addresses in dashboard</label>
+      </div>
+      <div id="cfgNodeSec" class="cfg-sec">
+        <h3>Local Scruple Node (Optional)</h3>
+        <label class="chkrow"><input id="setLocalNode" type="checkbox"> Connect local Scruple node (127.0.0.1 RPC for on-chain balance &amp; UTXOs)</label>
+        <div id="setNodeFields" class="cfg-row">
+          <input id="setRpcUrl" class="input" type="text" placeholder="127.0.0.1:18332" autocomplete="off">
+          <input id="setNodeDir" class="input" type="text" placeholder="Node data dir (blank = auto-detect .cookie)" autocomplete="off">
+        </div>
+        <div class="dimtxt">No third-party explorer APIs. Leave unchecked to show pool stats only.</div>
+      </div>
+      <div class="cfg-sec">
+        <h3>Schedule &amp; Hardware Rating (Optional)</h3>
+        <div class="cfg-row">
+          <label for="setWinStart">Window Start</label>
+          <input id="setWinStart" class="numin" type="number" min="0" max="23">
+          <label for="setWinEnd">End (0–24 = 24/7)</label>
+          <input id="setWinEnd" class="numin" type="number" min="1" max="24">
+          <label for="setWatts">Rated Watts</label>
+          <input id="setWatts" class="numin" type="number" min="1" max="5000" step="0.5" placeholder="auto">
+        </div>
+      </div>
+      <div class="cfg-actions">
+        <button id="setSave" class="primarybtn" type="button">Save &amp; Refresh</button>
+        <span id="setMsg"></span>
+      </div>
+    </div>
+    <details id="cfgLogsDetails" class="cfg-details">
+      <summary>Recent Miner &amp; Node Logs (Sanitized)</summary>
+      <div class="cfg-actions cfg-logs-bar">
+        <button id="logsRefreshBtn" class="btn" type="button">Refresh Logs</button>
+        <button id="logsExportBtn" class="btn" type="button">Export .log</button>
+      </div>
+      <pre id="logsPre" class="logpre">expand to load logs…</pre>
+    </details>
+    <details class="cfg-details">
+      <summary>Raw Config JSON</summary>
+      <pre id="cfgPre"></pre>
+    </details>
+  </div>
+</div>
+
+<script src="static/app.js"></script>
+</body>
+</html>

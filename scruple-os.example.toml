@@ -1,0 +1,70 @@
+# ScrupleOS Configuration Example
+# Copy to `scruple-os.toml` (gitignored) and adjust for your deployment target.
+# Precedence: defaults < TOML file < SCRUPLE_OS_* env vars < CLI flags.
+
+[server]
+mode = "local"                 # "local" | "server"
+deploy_target = "local"        # "local" | "umbrel" | "start9" | "vps"
+bind = "127.0.0.1"
+port = 8787
+base_path = "/"                # e.g. "/scruple" behind reverse proxy
+behind_tls = false             # set true behind HTTPS reverse proxy
+unsafe_lan_no_auth = false
+trust_proxy_headers = false    # set true only when behind a trusted reverse proxy (Caddy/NPM)
+auth_rate_limit_per_min = 10
+ingest_rate_limit_per_min = 30
+
+[storage]
+log_dir = ""                   # empty defaults to ./data/logs
+stale_after_secs = 300
+max_history_hours = 720.0
+
+[auth]
+mode = "none"                  # "none" (loopback only) | "nostr"
+allowed_npubs = []             # npub1... or 64-char hex pubkeys (never nsec)
+expected_url = ""              # canonical login URL signed in NIP-98 u tag
+session_ttl_secs = 14400
+challenge_ttl_secs = 120
+max_event_age_secs = 60
+# Opt-in NIP-46 remote signer login (Amber QR / bunker:// URI)
+nip46_enabled = false
+nip46_relays = ["wss://nos.lol", "wss://relay.primal.net", "wss://offchain.pub"]
+
+[watch_only]
+enabled = true
+mask_addresses = true
+addresses = []
+
+[ingest]
+enabled = false
+# Per-rig HMAC tokens (>= 32 chars each); generate with `scruple-os gen-token`
+# rig_tokens = { rig-1 = "..." }
+# tokens_file = "/path/to/ingest-tokens.toml"
+max_skew_secs = 60
+max_body_bytes = 65536
+
+[metrics]
+enabled = true
+# Optional Bearer token (>= 32 chars) for Prometheus scraping on Nostr-gated servers
+# scrape_token = ""
+# scrape_token_file = "/path/to/metrics-token"
+
+[collector]
+rig_id = "local"
+transport = "local"            # "local" | "ssh"
+ssh_host = ""
+rpc_url = "http://127.0.0.1:18332"
+node_data_dir = ""
+rpc_cookie_file = ""
+expected_hugepages = 0
+expected_governor = ""
+window_start_hour = 0
+window_end_hour = 24
+external_apis = false
+pool_api_url = "https://scruple.eu/api/v1/stats"
+pool_miner_api_enabled = false
+miner_units = ["scruple-miner", "scruple-pool-miner", "scruple-solo-night", "scruple-node"]
+push_url = ""                  # e.g. "https://example.com/scruple/api/v1/ingest"
+# push_token_file = "/path/to/rig-token"
+allow_insecure_http_push = false
+

@@ -1,0 +1,33 @@
+version: "3.7"
+
+services:
+  app_proxy:
+    environment:
+      APP_HOST: scruple-os_web_1
+      APP_PORT: 8787
+
+  web:
+    build: ../..
+    image: scruple-os:0.1.0
+    restart: on-failure
+    user: "1000:1000"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - ${APP_DATA_DIR}/data:/data
+    environment:
+      SCRUPLE_OS_MODE: "${SCRUPLE_OS_MODE:-server}"
+      SCRUPLE_OS_DEPLOY_TARGET: "umbrel"
+      SCRUPLE_OS_BIND: "0.0.0.0"
+      SCRUPLE_OS_PORT: "8787"
+      SCRUPLE_OS_LOG_DIR: "/data/logs"
+      SCRUPLE_OS_AUTH_MODE: "${SCRUPLE_OS_AUTH_MODE:-nostr}"
+      SCRUPLE_OS_ALLOWED_NPUBS: "${SCRUPLE_OS_ALLOWED_NPUBS:-}"
+      SCRUPLE_OS_EXPECTED_URL: "${SCRUPLE_OS_EXPECTED_URL:-}"
+      SCRUPLE_OS_INGEST_ENABLED: "${SCRUPLE_OS_INGEST_ENABLED:-true}"
+      SCRUPLE_OS_INGEST_TOKENS_FILE: "/data/ingest-tokens.toml"

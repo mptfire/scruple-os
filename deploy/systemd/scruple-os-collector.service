@@ -1,0 +1,11 @@
+[Unit]
+Description=ScrupleOS Telemetry Collector (oneshot)
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=__SCRUPLE_OS_DIR__
+ExecStart=__SCRUPLE_OS_DIR__/.venv/bin/scruple-os collect --once --config __SCRUPLE_OS_DIR__/scruple-os.toml
+MemoryMax=256M
+NoNewPrivileges=yes
+PrivateTmp=yes

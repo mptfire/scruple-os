@@ -1,0 +1,19 @@
+[Unit]
+Description=ScrupleOS VPS Server (Nostr Auth)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/scruple-os
+ExecStart=/opt/scruple-os/.venv/bin/scruple-os serve --config /opt/scruple-os/scruple-os.toml
+Restart=on-failure
+RestartSec=5
+MemoryMax=256M
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/scruple-os/data
+
+[Install]
+WantedBy=default.target

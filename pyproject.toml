@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "scruple-os"
+version = "0.1.0"
+description = "AxeOS-style read-only CPU mining dashboard for Scruple (XSL) with hardened Nostr NIP-98 authentication"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+dependencies = []
+
+[project.optional-dependencies]
+server = ["coincurve>=20.0"]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+scruple-os = "scruple_os.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/mptfire/scruple-os"
+Repository = "https://github.com/mptfire/scruple-os"
+Issues = "https://github.com/mptfire/scruple-os/issues"
+
+[tool.setuptools.packages.find]
+include = ["scruple_os*"]
+
+[tool.setuptools.package-data]
+scruple_os = [
+  "static/*.html",
+  "static/*.js",
+  "static/*.css",
+  "static/*.txt",
+  "static/*.webmanifest",
+  "static/assets/*",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

@@ -1,0 +1,74 @@
+id: scruple-os
+title: ScrupleOS
+version: 0.1.0
+release-notes: Initial release — AxeOS-style Scruple (XSL) CPU mining & watch-only fleet dashboard with Nostr auth.
+license: MIT
+wrapper-repo: https://github.com/mptfire/scruple-os
+upstream-repo: https://github.com/mptfire/scruple-os
+support-site: https://github.com/mptfire/scruple-os/issues
+marketing-site: https://scruple.money
+build: ["docker"]
+description:
+  short: Read-only CPU mining & watch-only dashboard for Scruple (XSL).
+  long: |
+    ScrupleOS monitors your Scruple (XSL) RandomX CPU mining rigs, thermal and
+    power efficiency (H/W), 2,048-block RandomX epoch rotation progress, and
+    watch-only coinbase maturity without ever accessing private keys or wallet files.
+assets:
+  license: LICENSE
+  icon: deploy/start9/icon.png
+  instructions: deploy/start9/instructions.md
+main:
+  type: docker
+  image: main
+  system: false
+  entrypoint: scruple-os
+  args: ["serve"]
+  mounts:
+    main: /data
+health-checks:
+  main:
+    name: Web UI
+    success-message: ScrupleOS dashboard is responding
+    type: docker
+    image: main
+    entrypoint: python3
+    args:
+      - -c
+      - "import urllib.request; r=urllib.request.urlopen('http://127.0.0.1:8787/api/v1/auth/status', timeout=3); assert r.status==200"
+interfaces:
+  main:
+    name: ScrupleOS Web Interface
+    description: Read-only Scruple (XSL) mining dashboard and signed rig ingest endpoint.
+    tor-config:
+      port-forwarding:
+        80:
+          to: 8787
+          internal: 8787
+    lan-config:
+      443:
+        ssl: true
+        internal: 8787
+    ui: true
+    protocols:
+      - tcp
+      - http
+config:
+  get:
+    type: script
+  set:
+    type: script
+dependencies: {}
+backup:
+  create:
+    type: docker
+    image: compat
+    system: true
+    entrypoint: compat
+    args: ["duplicity", "create", "/mnt/backup", "/data"]
+  restore:
+    type: docker
+    image: compat
+    system: true
+    entrypoint: compat
+    args: ["duplicity", "restore", "/mnt/backup", "/data"]

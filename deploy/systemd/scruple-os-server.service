@@ -1,0 +1,17 @@
+[Unit]
+Description=ScrupleOS Dashboard Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=__SCRUPLE_OS_DIR__
+ExecStart=__SCRUPLE_OS_DIR__/.venv/bin/scruple-os serve --config __SCRUPLE_OS_DIR__/scruple-os.toml
+Restart=on-failure
+RestartSec=5
+MemoryMax=256M
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target
