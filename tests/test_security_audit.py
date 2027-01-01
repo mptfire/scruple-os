@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -211,6 +212,9 @@ def test_http_redirects_blocked_and_rpc_response_bounded(tmp_path: Path) -> None
                 self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
                 self.wfile.write(payload)
+                self.wfile.flush()
+                # let bounded client finish reading MAX+1 and close before server closes socket
+                time.sleep(0.15)
                 return
             self.send_response(404)
             self.end_headers()

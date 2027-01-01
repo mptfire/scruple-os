@@ -214,11 +214,12 @@ def verify_nip98_login(
 
 
 def build_session_cookie(
-    token: str, cookie_path: str, max_age: int, behind_tls: bool
+    token: str, cookie_path: str, max_age: int, behind_tls: bool, name: str = "scruple_sid"
 ) -> str:
     """Build hardened Set-Cookie header value."""
+    safe_name = "scruple_priv" if name == "scruple_priv" else "scruple_sid"
     parts = [
-        f"scruple_sid={token}",
+        f"{safe_name}={token}",
         "HttpOnly",
         "SameSite=Strict",
         f"Path={cookie_path}",
@@ -229,10 +230,11 @@ def build_session_cookie(
     return "; ".join(parts)
 
 
-def build_clear_cookie(cookie_path: str, behind_tls: bool) -> str:
+def build_clear_cookie(cookie_path: str, behind_tls: bool, name: str = "scruple_sid") -> str:
     """Build Set-Cookie header that clears the session cookie."""
+    safe_name = "scruple_priv" if name == "scruple_priv" else "scruple_sid"
     parts = [
-        "scruple_sid=",
+        f"{safe_name}=",
         "HttpOnly",
         "SameSite=Strict",
         f"Path={cookie_path}",

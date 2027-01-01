@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
+import ipaddress
 import json
 import math
 import os
 import re
 import socket
 import tomllib
+from urllib.parse import urlparse
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
@@ -120,6 +123,32 @@ def _load_tokens_file(path: Path) -> dict[str, str]:
     return _parse_rig_tokens(data)
 
 
+def load_ingest_tokens_file(path: Path) -> dict[str, str]:
+    """Load a rig tokens TOML/JSON file; missing file returns {} (enables later hot-create)."""
+    try:
+        return _load_tokens_file(path)
+    except ConfigError as exc:
+        if "not found" in str(exc):
+            return {}
+        raise
+
+
+def validate_ingest_tokens(raw_tokens: Mapping[str, Any]) -> dict[str, str]:
+    """Validate rig_id -> token mapping (rig id syntax + token length >= 32)."""
+    validated: dict[str, str] = {}
+    for rid, tok in (raw_tokens or {}).items():
+        try:
+            clean_rid = validate_rig_id(rid)
+        except ValueError as exc:
+            raise ConfigError(f"Invalid ingest rig_id {rid!r}: {exc}") from exc
+        if not isinstance(tok, str) or len(tok) < 32:
+            raise ConfigError(
+                f"Ingest token for rig {clean_rid!r} must be at least 32 characters"
+            )
+        validated[clean_rid] = tok
+    return validated
+
+
 def _read_secret_file_text(path: Path, label: str) -> str:
     if not path.exists():
         raise ConfigError(f"{label} not found: {path}")
@@ -142,6 +171,7 @@ class Config:
     log_dir: Path = field(default_factory=_default_log_dir)
     stale_after_secs: int = 300
     max_history_hours: float = 720.0
+    log_retention_days: int = 30
 
     auth_mode: str = ""
     allowed_npubs: list[str] = field(default_factory=list)
@@ -156,6 +186,15 @@ class Config:
     watch_only_enabled: bool = True
     watch_only_mask_addresses: bool = True
     watch_only_addresses: list[str] = field(default_factory=list)
+    watch_only_labels: list[str] = field(default_factory=list)
+    collector_richlist_addresses: list[str] = field(default_factory=list)
+    richlist_extra_addresses: list[str] = field(default_factory=list)
+    richlist_labels: list[str] = field(default_factory=list)
+    private_wallets_enabled: bool = False
+    private_wallets_token_hash: str = ""
+    private_wallets_addresses: list[str] = field(default_factory=list)
+    private_wallets_labels: list[str] = field(default_factory=list)
+    private_wallets_store: str = "memory"
 
     ingest_enabled: bool = False
     ingest_rig_tokens: dict[str, str] = field(default_factory=dict)
@@ -180,11 +219,17 @@ class Config:
     collector_rated_tdp_watts: float | None = None
     collector_external_apis: bool = False
     collector_pool_api_url: str = "https://scruple.eu/api/v1/stats"
+    chain_board_url: str = "https://scruple.hashboards.com/api/snapshot"
+    richlist_url: str = "https://richlist.hashboards.com/data/richlist.json"
+    vps_unmask_addresses: bool = False
+    ingest_static_rig_tokens: dict[str, str] = field(default_factory=dict)
     collector_pool_miner_api_enabled: bool = False
+    collector_extra_pool_urls: list[str] = field(default_factory=list)
     collector_miner_units: list[str] = field(default_factory=lambda: list(DEFAULT_MINER_UNITS))
     collector_push_url: str = ""
     collector_push_token: str = ""
     collector_push_token_file: Path | None = None
+    collector_push_logkey_file: Path | None = None
     collector_allow_insecure_http_push: bool = False
 
     @property
@@ -205,6 +250,49 @@ class Config:
         if self.base_path == "/":
             return "/"
         return f"{self.base_path}/"
+
+
+_PRIVATE_V4_NETS = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+)
+
+
+def validate_upstream_url(url: str, label: str) -> str:
+    """Validate an upstream API URL with SSRF-safe rules.
+
+    https is always allowed (hostname required). http is allowed ONLY for literal
+    loopback/RFC1918 IP addresses (never hostnames, DNS-rebind safe); link-local and
+    metadata ranges are always blocked regardless of scheme.
+    """
+    cleaned = str(url or "").strip()
+    if not cleaned:
+        raise ConfigError(f"{label} cannot be empty")
+    parsed = urlparse(cleaned)
+    if parsed.scheme not in ("http", "https"):
+        raise ConfigError(f"{label} must use https (or http for a private/loopback IP literal)")
+    if not parsed.hostname:
+        raise ConfigError(f"{label} must include a host")
+    if parsed.username or parsed.password:
+        raise ConfigError(f"{label} must not include credentials")
+    host = parsed.hostname.strip("[]")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None:
+        # Block link-local/metadata/unspecified/multicast/reserved on every scheme.
+        if ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved:
+            raise ConfigError(f"{label} host is not allowed (link-local/metadata/reserved)")
+    if parsed.scheme == "http":
+        if ip is None:
+            raise ConfigError(f"{label} may use http only with a literal loopback/RFC1918 IP address")
+        if ip.version == 4 and not (ip.is_loopback or any(ip in n for n in _PRIVATE_V4_NETS)):
+            raise ConfigError(f"{label} may use http only for loopback/RFC1918 addresses")
+        if ip.version == 6 and not ip.is_loopback:
+            raise ConfigError(f"{label} may use http only for loopback/RFC1918 addresses")
+    return cleaned
 
 
 def validate_config(cfg: Config) -> Config:
@@ -255,6 +343,8 @@ def validate_config(cfg: Config) -> Config:
         raise ConfigError("storage.stale_after_secs must be >= 10")
     if cfg.max_history_hours <= 0 or cfg.max_history_hours > 8760:
         raise ConfigError("storage.max_history_hours must be in (0, 8760]")
+    if int(cfg.log_retention_days) < 0 or int(cfg.log_retention_days) > 3650:
+        raise ConfigError("storage.log_retention_days must be in 0..3650 (0 disables)")
 
     if not (60 <= int(cfg.session_ttl_secs) <= 86400):
         raise ConfigError("auth.session_ttl_secs must be between 60 and 86400")
@@ -276,6 +366,9 @@ def validate_config(cfg: Config) -> Config:
             "auth.mode = 'nostr' requires at least one valid npub/hex pubkey in allowed_npubs"
         )
 
+    if cfg.auth_mode == "nostr" and not str(cfg.expected_url or "").strip():
+        raise ConfigError("auth.mode = 'nostr' requires auth.expected_url")
+
     clean_relays: list[str] = []
     for relay in cfg.nip46_relays:
         r = relay.strip()
@@ -291,28 +384,50 @@ def validate_config(cfg: Config) -> Config:
         if not is_valid_scruple_address(addr):
             raise ConfigError(f"Invalid watch-only Scruple address: {addr!r}")
 
+    for addr in cfg.private_wallets_addresses:
+        if not is_valid_scruple_address(addr):
+            raise ConfigError(f"Invalid private wallet Scruple address: {addr!r}")
+    cfg.private_wallets_token_hash = (cfg.private_wallets_token_hash or "").strip().lower()
+    if cfg.private_wallets_token_hash and not re.fullmatch(r"[0-9a-f]{64}", cfg.private_wallets_token_hash):
+        raise ConfigError("private_wallets.token_hash must be a 64-char hex SHA-256 hash")
+    if cfg.private_wallets_store not in ("memory", "disk"):
+        raise ConfigError("private_wallets.store must be 'memory' or 'disk'")
+    if cfg.private_wallets_enabled and cfg.unsafe_lan_no_auth and cfg.auth_mode != "nostr":
+        if not cfg.private_wallets_token_hash:
+            raise ConfigError("private_wallets enabled on unauthenticated LAN requires a private page token (SCRUPLE_OS_PRIVATE_PAGE_TOKEN)")
+
+    cfg.collector_pool_api_url = validate_upstream_url(cfg.collector_pool_api_url, "collector.pool_api_url")
+    cfg.collector_extra_pool_urls = [
+        validate_upstream_url(u, f"collector.extra_pool_urls[{i}]")
+        for i, u in enumerate(cfg.collector_extra_pool_urls)
+    ]
+    cfg.chain_board_url = validate_upstream_url(cfg.chain_board_url, "server.chain_board_url")
+    cfg.richlist_url = validate_upstream_url(cfg.richlist_url, "server.richlist_url")
+    if cfg.vps_unmask_addresses:
+        if cfg.deploy_target != "vps":
+            raise ConfigError("server.vps_unmask_addresses is only valid when deploy_target = 'vps'")
+        if cfg.auth_mode != "nostr":
+            raise ConfigError("server.vps_unmask_addresses requires auth.mode = 'nostr'")
+
+    static_tokens = dict(cfg.ingest_static_rig_tokens) if cfg.ingest_static_rig_tokens else dict(cfg.ingest_rig_tokens)
+    cfg.ingest_static_rig_tokens = static_tokens
+    file_tokens: dict[str, str] = {}
     if cfg.ingest_tokens_file is not None:
-        file_tokens = _load_tokens_file(cfg.ingest_tokens_file)
-        merged = dict(file_tokens)
-        merged.update(cfg.ingest_rig_tokens)
-        cfg.ingest_rig_tokens = merged
-
-    validated_tokens: dict[str, str] = {}
-    for rid, tok in cfg.ingest_rig_tokens.items():
         try:
-            clean_rid = validate_rig_id(rid)
-        except ValueError as exc:
-            raise ConfigError(f"Invalid ingest rig_id {rid!r}: {exc}") from exc
-        if len(tok) < 32:
-            raise ConfigError(
-                f"Ingest token for rig {clean_rid!r} must be at least 32 characters"
-            )
-        validated_tokens[clean_rid] = tok
-    cfg.ingest_rig_tokens = validated_tokens
+            file_tokens = _load_tokens_file(cfg.ingest_tokens_file)
+        except ConfigError as exc:
+            if "not found" not in str(exc):
+                raise
+            file_tokens = {}
+    merged = dict(file_tokens)
+    merged.update(static_tokens)
+    cfg.ingest_rig_tokens = merged
 
-    if cfg.ingest_enabled and not cfg.ingest_rig_tokens:
+    cfg.ingest_rig_tokens = validate_ingest_tokens(cfg.ingest_rig_tokens)
+
+    if cfg.ingest_enabled and not cfg.ingest_rig_tokens and cfg.deploy_target == "vps":
         raise ConfigError(
-            "ingest.enabled = true requires at least one entry in ingest.rig_tokens"
+            "ingest.enabled = true requires at least one entry in ingest.rig_tokens (vps deployment)"
         )
     if not (10 <= int(cfg.ingest_max_skew_secs) <= 300):
         raise ConfigError("ingest.max_skew_secs must be between 10 and 300")
@@ -378,9 +493,11 @@ def collector_target_from_config(cfg: Config) -> CollectorTarget:
         external_apis=cfg.collector_external_apis,
         pool_api_url=cfg.collector_pool_api_url,
         pool_miner_api_enabled=cfg.collector_pool_miner_api_enabled,
+        extra_pool_urls=list(cfg.collector_extra_pool_urls),
         miner_units=list(cfg.collector_miner_units),
         watch_only_addresses=list(cfg.watch_only_addresses) if cfg.watch_only_enabled else [],
         mask_addresses=cfg.watch_only_mask_addresses,
+        richlist_addresses=list(cfg.collector_richlist_addresses),
         log_dir=cfg.log_dir,
     )
 
@@ -405,6 +522,7 @@ _SETTINGS_TOML_MAP: dict[str, tuple[str, str]] = {
     "watch_only_addresses": ("watch_only", "addresses"),
     "watch_only_mask_addresses": ("watch_only", "mask_addresses"),
     "pool_miner_api_enabled": ("collector", "pool_miner_api_enabled"),
+    "pool_api_url": ("collector", "pool_api_url"),
     "external_apis": ("collector", "external_apis"),
     "window_start_hour": ("collector", "window_start_hour"),
     "window_end_hour": ("collector", "window_end_hour"),
@@ -527,6 +645,14 @@ def load_config(
             cfg.unsafe_lan_no_auth = _parse_bool(
                 srv["unsafe_lan_no_auth"], "server.unsafe_lan_no_auth"
             )
+        if "chain_board_url" in srv:
+            cfg.chain_board_url = str(srv["chain_board_url"]).strip()
+        if "richlist_url" in srv:
+            cfg.richlist_url = str(srv["richlist_url"]).strip()
+        if "vps_unmask_addresses" in srv:
+            cfg.vps_unmask_addresses = _parse_bool(
+                srv["vps_unmask_addresses"], "server.vps_unmask_addresses"
+            )
         if "trust_proxy_headers" in srv:
             cfg.trust_proxy_headers = _parse_bool(
                 srv["trust_proxy_headers"], "server.trust_proxy_headers"
@@ -543,6 +669,8 @@ def load_config(
             cfg.stale_after_secs = int(stg["stale_after_secs"])
         if "max_history_hours" in stg:
             cfg.max_history_hours = float(stg["max_history_hours"])
+        if "log_retention_days" in stg:
+            cfg.log_retention_days = int(stg["log_retention_days"])
 
         auth = data.get("auth", {})
         if "mode" in auth and str(auth["mode"]).strip():
@@ -571,6 +699,23 @@ def load_config(
             )
         if "addresses" in wo:
             cfg.watch_only_addresses = _parse_str_list(wo["addresses"])
+        if "labels" in wo:
+            cfg.watch_only_labels = _parse_str_list(wo["labels"])
+
+        pw = data.get("private_wallets", {})
+        if isinstance(pw, dict):
+            if "enabled" in pw:
+                cfg.private_wallets_enabled = _parse_bool(pw["enabled"], "private_wallets.enabled")
+            if "token_hash" in pw and str(pw["token_hash"]).strip():
+                cfg.private_wallets_token_hash = str(pw["token_hash"]).strip().lower()
+            if "token" in pw and str(pw["token"]).strip():
+                cfg.private_wallets_token_hash = hashlib.sha256(str(pw["token"]).encode("utf-8")).hexdigest()
+            if "addresses" in pw:
+                cfg.private_wallets_addresses = _parse_str_list(pw["addresses"])
+            if "labels" in pw:
+                cfg.private_wallets_labels = _parse_str_list(pw["labels"])
+            if "store" in pw:
+                cfg.private_wallets_store = str(pw["store"]).strip().lower()
 
         ing = data.get("ingest", {})
         if "enabled" in ing:
@@ -593,6 +738,8 @@ def load_config(
             cfg.metrics_scrape_token_file = Path(str(met["scrape_token_file"])).expanduser()
 
         col = data.get("collector", {})
+        if "richlist_addresses" in col:
+            cfg.collector_richlist_addresses = _parse_str_list(col["richlist_addresses"])
         if col.get("rig_id"):
             cfg.collector_rig_id = str(col["rig_id"])
         if col.get("transport"):
@@ -625,6 +772,8 @@ def load_config(
             cfg.collector_pool_miner_api_enabled = _parse_bool(
                 col["pool_miner_api_enabled"], "collector.pool_miner_api_enabled"
             )
+        if "extra_pool_urls" in col:
+            cfg.collector_extra_pool_urls = _parse_str_list(col["extra_pool_urls"])
         if "miner_units" in col:
             cfg.collector_miner_units = _parse_str_list(col["miner_units"])
         if "push_url" in col:
@@ -633,6 +782,8 @@ def load_config(
             cfg.collector_push_token = str(col["push_token"]).strip()
         if col.get("push_token_file"):
             cfg.collector_push_token_file = Path(str(col["push_token_file"])).expanduser()
+        if col.get("push_logkey_file"):
+            cfg.collector_push_logkey_file = Path(str(col["push_logkey_file"])).expanduser()
         if "allow_insecure_http_push" in col:
             cfg.collector_allow_insecure_http_push = _parse_bool(
                 col["allow_insecure_http_push"], "collector.allow_insecure_http_push"
@@ -658,6 +809,7 @@ def load_config(
         "SCRUPLE_OS_LOG_DIR": ("log_dir", lambda v: Path(v).expanduser()),
         "SCRUPLE_OS_STALE_AFTER_SECS": ("stale_after_secs", int),
         "SCRUPLE_OS_MAX_HISTORY_HOURS": ("max_history_hours", float),
+        "SCRUPLE_OS_LOG_RETENTION_DAYS": ("log_retention_days", int),
         "SCRUPLE_OS_AUTH_MODE": ("auth_mode", str),
         "SCRUPLE_OS_ALLOWED_NPUBS": ("allowed_npubs", _parse_str_list),
         "SCRUPLE_OS_EXPECTED_URL": ("expected_url", lambda v: str(v).strip()),
@@ -678,6 +830,24 @@ def load_config(
             lambda v: _parse_bool(v, "SCRUPLE_OS_WATCH_ONLY_MASK"),
         ),
         "SCRUPLE_OS_WATCH_ONLY_ADDRESSES": ("watch_only_addresses", _parse_str_list),
+        "SCRUPLE_OS_WATCH_ONLY_LABELS": ("watch_only_labels", _parse_str_list),
+        "SCRUPLE_OS_COLLECTOR_RICHLIST_ADDRESSES": ("collector_richlist_addresses", _parse_str_list),
+        "SCRUPLE_OS_RICHLIST_EXTRA_ADDRESSES": ("richlist_extra_addresses", _parse_str_list),
+        "SCRUPLE_OS_RICHLIST_LABELS": ("richlist_labels", _parse_str_list),
+        "SCRUPLE_OS_PRIVATE_WALLETS_ENABLED": (
+            "private_wallets_enabled",
+            lambda v: _parse_bool(v, "SCRUPLE_OS_PRIVATE_WALLETS_ENABLED"),
+        ),
+        "SCRUPLE_OS_PRIVATE_PAGE_TOKEN": (
+            "private_wallets_token_hash",
+            lambda v: hashlib.sha256(v.encode("utf-8")).hexdigest() if v.strip() else "",
+        ),
+        "SCRUPLE_OS_PRIVATE_PAGE_TOKEN_HASH": (
+            "private_wallets_token_hash",
+            lambda v: v.strip().lower(),
+        ),
+        "SCRUPLE_OS_PRIVATE_WALLETS_ADDRESSES": ("private_wallets_addresses", _parse_str_list),
+        "SCRUPLE_OS_PRIVATE_WALLETS_LABELS": ("private_wallets_labels", _parse_str_list),
         "SCRUPLE_OS_INGEST_ENABLED": (
             "ingest_enabled",
             lambda v: _parse_bool(v, "SCRUPLE_OS_INGEST_ENABLED"),
@@ -718,6 +888,13 @@ def load_config(
             "collector_pool_miner_api_enabled",
             lambda v: _parse_bool(v, "SCRUPLE_OS_COLLECTOR_POOL_MINER_API"),
         ),
+        "SCRUPLE_OS_POOL_API_URL": ("collector_pool_api_url", lambda v: str(v).strip()),
+        "SCRUPLE_OS_CHAIN_BOARD_URL": ("chain_board_url", lambda v: str(v).strip()),
+        "SCRUPLE_OS_RICHLIST_URL": ("richlist_url", lambda v: str(v).strip()),
+        "SCRUPLE_OS_VPS_UNMASK_ADDRESSES": (
+            "vps_unmask_addresses",
+            lambda v: _parse_bool(v, "SCRUPLE_OS_VPS_UNMASK_ADDRESSES"),
+        ),
         "SCRUPLE_OS_PUSH_URL": ("collector_push_url", lambda v: str(v).strip()),
         "SCRUPLE_OS_PUSH_TOKEN": ("collector_push_token", lambda v: str(v).strip()),
         "SCRUPLE_OS_PUSH_TOKEN_FILE": (
@@ -745,6 +922,7 @@ def load_config(
                 "ingest_tokens_file",
                 "metrics_scrape_token_file",
                 "collector_push_token_file",
+                "collector_push_logkey_file",
             ) and not isinstance(val, Path):
                 val = Path(str(val)).expanduser()
             elif attr in ("collector_node_data_dir", "collector_rpc_cookie_file") and not isinstance(val, Path):
@@ -752,7 +930,14 @@ def load_config(
             elif attr in (
                 "allowed_npubs",
                 "watch_only_addresses",
+                "watch_only_labels",
+                "collector_richlist_addresses",
+                "richlist_extra_addresses",
+                "richlist_labels",
+                "private_wallets_addresses",
+                "private_wallets_labels",
                 "collector_miner_units",
+                "collector_extra_pool_urls",
                 "nip46_relays",
             ):
                 val = _parse_str_list(val)

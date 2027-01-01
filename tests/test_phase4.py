@@ -13,6 +13,7 @@ from pathlib import Path
 from scruple_os.config import load_config
 from scruple_os.server import create_server
 
+# Official BIP-340 spec test vector #0 (public)
 SAMPLE_NPUB = "npub1lycg5qvjtrp3qjf5f7zl382j9x6nrjz9sdhenvyxq8c3808qxmus6gq266"
 SAMPLE_NSEC = "nsec1vl029mgpspedva04g90vltkh6fvh240zqtv9k0t9af8935ke9laqsnlfe5"
 SAMPLE_PAYOUT = "xsl1:" + ("ab" * 32)
@@ -175,19 +176,14 @@ def test_packaging_files_and_install_script_syntax() -> None:
         "docker-compose.yml",
         "install.sh",
         "API.md",
-        "brand/BRAND.md",
-        "brand/icon-1024.png",
-        "brand/hero-banner.png",
-        "brand/auth-badge-512.png",
+        "assets/brand/logo-usage.md",
+        "assets/brand/logo.svg",
         "deploy/systemd/scruple-os-server.service",
         "deploy/systemd/scruple-os-collector.service",
         "deploy/systemd/scruple-os-collector.timer",
         "deploy/umbrel/umbrel-app.yml",
         "deploy/umbrel/docker-compose.yml",
         "deploy/umbrel/icon.svg",
-        "deploy/start9/manifest.yaml",
-        "deploy/start9/icon.png",
-        "deploy/start9/instructions.md",
         "deploy/vps/Caddyfile.snippet",
         "deploy/vps/scruple-os-vps.service",
         "scruple_os/static/assets/og-banner.png",

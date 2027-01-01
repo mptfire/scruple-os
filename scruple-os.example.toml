@@ -11,6 +11,12 @@ base_path = "/"                # e.g. "/scruple" behind reverse proxy
 behind_tls = false             # set true behind HTTPS reverse proxy
 unsafe_lan_no_auth = false
 trust_proxy_headers = false    # set true only when behind a trusted reverse proxy (Caddy/NPM)
+# Optional self-hosted mirror overrides for the public Chain board / Rich List snapshots:
+chain_board_url = "https://scruple.hashboards.com/api/snapshot"
+richlist_url = "https://richlist.hashboards.com/data/richlist.json"
+# VPS-only opt-in: serve unmasked per-address balances to authenticated Nostr owners
+# (per_address is never written to VPS JSONL logs at rest; requires auth.mode = "nostr").
+vps_unmask_addresses = false
 auth_rate_limit_per_min = 10
 ingest_rate_limit_per_min = 30
 
@@ -32,7 +38,10 @@ nip46_relays = ["wss://nos.lol", "wss://relay.primal.net", "wss://offchain.pub"]
 
 [watch_only]
 enabled = true
-mask_addresses = true
+# false = keep full addresses + per-address node-live balances (recommended for trusted local/LAN use).
+# true  = mask addresses AND omit per_address entirely (addresses are deterministic bech32m;
+#         any hash+version would be reversible, so true never ships per_address).
+mask_addresses = false
 addresses = []
 
 [ingest]
@@ -61,6 +70,7 @@ expected_governor = ""
 window_start_hour = 0
 window_end_hour = 24
 external_apis = false
+# Pool stats API (https; plain http only accepted for literal loopback/RFC1918 IPs).
 pool_api_url = "https://scruple.eu/api/v1/stats"
 pool_miner_api_enabled = false
 miner_units = ["scruple-miner", "scruple-pool-miner", "scruple-solo-night", "scruple-node"]

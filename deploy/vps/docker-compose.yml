@@ -1,0 +1,49 @@
+services:
+  scruple-os:
+    image: ${SCRUPLE_OS_IMAGE:-ghcr.io/mptfire/scruple-os:1.0.0}
+    container_name: scruple-os
+    restart: unless-stopped
+    user: "1000:1000"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # Publish ONLY on host loopback; Caddy terminates TLS and proxies to 127.0.0.1:8787.
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - scruple-os-vps-data:/data
+    environment:
+      SCRUPLE_OS_MODE: "server"
+      SCRUPLE_OS_DEPLOY_TARGET: "vps"
+      SCRUPLE_OS_BIND: "0.0.0.0"
+      SCRUPLE_OS_PORT: "8787"
+      SCRUPLE_OS_BASE_PATH: "${SCRUPLE_OS_BASE_PATH:-/}"
+      SCRUPLE_OS_BEHIND_TLS: "true"
+      SCRUPLE_OS_TRUST_PROXY_HEADERS: "true"
+      SCRUPLE_OS_AUTH_MODE: "nostr"
+      SCRUPLE_OS_ALLOWED_NPUBS: "${SCRUPLE_OS_ALLOWED_NPUBS:?set in .env}"
+      SCRUPLE_OS_EXPECTED_URL: "${SCRUPLE_OS_EXPECTED_URL:?set in .env}"
+      SCRUPLE_OS_NIP46_ENABLED: "${SCRUPLE_OS_NIP46_ENABLED:-false}"
+      SCRUPLE_OS_LOG_DIR: "/data/logs"
+      SCRUPLE_OS_INGEST_ENABLED: "true"
+      SCRUPLE_OS_INGEST_TOKENS_FILE: "/data/ingest-tokens.toml"
+      SCRUPLE_OS_INGEST_RIG_TOKENS: "${SCRUPLE_OS_INGEST_RIG_TOKENS:-}"
+      SCRUPLE_OS_WATCH_ONLY_ADDRESSES: "${SCRUPLE_OS_WATCH_ONLY_ADDRESSES:-}"
+      SCRUPLE_OS_WATCH_ONLY_MASK: "${SCRUPLE_OS_WATCH_ONLY_MASK:-true}"
+      SCRUPLE_OS_WATCH_ONLY_LABELS: "${SCRUPLE_OS_WATCH_ONLY_LABELS:-}"
+      SCRUPLE_OS_POOL_API_URL: "${SCRUPLE_OS_POOL_API_URL:-}"
+      SCRUPLE_OS_CHAIN_BOARD_URL: "${SCRUPLE_OS_CHAIN_BOARD_URL:-}"
+      SCRUPLE_OS_RICHLIST_URL: "${SCRUPLE_OS_RICHLIST_URL:-}"
+      SCRUPLE_OS_PRIVATE_WALLETS_ENABLED: "${SCRUPLE_OS_PRIVATE_WALLETS_ENABLED:-false}"
+      SCRUPLE_OS_PRIVATE_PAGE_TOKEN_HASH: "${SCRUPLE_OS_PRIVATE_PAGE_TOKEN_HASH:-}"
+      # D6 opt-in: RAM-only per-rig unmask, served ONLY to an authenticated Nostr session.
+      # per_address is always stripped from VPS JSONL at rest. Requires auth_mode=nostr.
+      SCRUPLE_OS_VPS_UNMASK_ADDRESSES: "${SCRUPLE_OS_VPS_UNMASK_ADDRESSES:-false}"
+      SCRUPLE_OS_METRICS_ENABLED: "${SCRUPLE_OS_METRICS_ENABLED:-false}"
+
+volumes:
+  scruple-os-vps-data:

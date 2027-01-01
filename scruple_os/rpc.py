@@ -202,6 +202,42 @@ def build_node_snapshot(
     )
     ep = epoch_info(int(height) if height is not None else None)
 
+    recent_blocks: list[dict[str, Any]] = []
+    if isinstance(headers, list):
+        hs = sorted(
+            [h for h in headers if isinstance(h, dict) and "height" in h and "timestamp" in h],
+            key=lambda h: int(h["height"]),
+            reverse=True,
+        )
+        for h in hs[:12]:
+            item: dict[str, Any] = {"height": int(h["height"]), "timestamp": int(h["timestamp"])}
+            if h.get("hash"):
+                item["hash"] = str(h["hash"])[:80]
+            for k in ("tx_count", "bytes"):
+                if isinstance(h.get(k), int):
+                    item[k] = int(h[k])
+            recent_blocks.append(item)
+
+    mempool_txs: list[dict[str, Any]] = []
+    raw_txs = mempool.get("txs") if isinstance(mempool, dict) else None
+    if isinstance(raw_txs, list):
+        for tx in raw_txs[:20]:
+            if not isinstance(tx, dict):
+                continue
+            row: dict[str, Any] = {}
+            for key in ("txid", "hash", "id"):
+                if isinstance(tx.get(key), str) and tx[key]:
+                    row["txid"] = tx[key][:80]
+                    break
+            for src_keys, dst in (("fee_grains fee", "fee_grains"), ("bytes size size_bytes vsize", "bytes"), ("fee_per_byte", "fee_per_byte"), ("inputs", "inputs"), ("outputs", "outputs")):
+                for sk in src_keys.split():
+                    val = tx.get(sk)
+                    if isinstance(val, (int, float)) and not isinstance(val, bool):
+                        row[dst] = val
+                        break
+            if row:
+                mempool_txs.append(row)
+
     return {
         "ok": True,
         "network": info.get("network"),
@@ -215,6 +251,7 @@ def build_node_snapshot(
         "last_block_timestamp": last_block_ts,
         "mempool": mempool.get("count", info.get("mempool_len")),
         "mempool_bytes": mempool.get("bytes", info.get("mempool_bytes")),
+        "mempool_txs": mempool_txs,
         "utxo_count": info.get("utxo_count"),
         "pruned_below_height": info.get("pruned_below_height"),
         "peer_count": info.get("connected_peers"),
@@ -224,6 +261,7 @@ def build_node_snapshot(
         "txindex": bool(info.get("txindex", False)),
         "clock_skew_warnings": int(info.get("clock_skew_warnings") or 0),
         "dsproof_count": int(info.get("dsproof_count") or 0),
+        "recent_blocks": recent_blocks,
         **ep,
     }
 
@@ -262,14 +300,44 @@ def build_watch_only_snapshot(
     coinbase_maturity: int = 24,
     mask: bool = True,
     history_limit: int = 15,
+    extra_addresses: list[str] | None = None,
 ) -> dict[str, Any]:
     """Assemble sanitized watch-only UTXO, maturity, and history snapshot."""
+    extras = [a for a in (extra_addresses or []) if a not in addresses]
     display_addrs = [mask_address(addr) if mask else addr.strip() for addr in addresses]
     if not isinstance(utxos_raw, list):
         utxos_raw = []
 
+    def _item_hash(it: Any) -> str | None:
+        if not isinstance(it, dict):
+            return None
+        out = ((it.get("utxo") or {}).get("output") or {})
+        ah = out.get("addr_hash")
+        if isinstance(ah, (list, tuple)) and len(ah) == 32:
+            try:
+                return bytes(int(b) & 0xFF for b in ah).hex()
+            except (TypeError, ValueError):
+                return None
+        if isinstance(ah, str) and len(ah) == 64:
+            return ah.lower()
+        return None
+
+    watch_hash_set = set()
+    for a in addresses:
+        try:
+            watch_hash_set.add(parse_scruple_address(a)[2])
+        except ValueError:
+            pass
+    extra_hash_set = set()
+    for a in extras:
+        try:
+            extra_hash_set.add(parse_scruple_address(a)[2])
+        except ValueError:
+            pass
+
     mature_grains = 0
     immature_grains = 0
+    watch_utxo_count = 0
     immature_blocks: list[dict[str, Any]] = []
 
     for item in utxos_raw:
@@ -278,7 +346,11 @@ def build_watch_only_snapshot(
         outpoint = item.get("outpoint") or {}
         utxo = item.get("utxo") or {}
         output = utxo.get("output") or {}
+        ih = _item_hash(item)
+        if ih is not None and ih in extra_hash_set and ih not in watch_hash_set:
+            continue
         amount = int(output.get("amount") or 0)
+        watch_utxo_count += 1
         is_mature = bool(item.get("mature", True))
         is_cb = bool(utxo.get("is_coinbase", False))
         op_height = int(outpoint.get("height") or 0)
@@ -336,13 +408,69 @@ def build_watch_only_snapshot(
         else f"{display_addrs[0]} (+{len(display_addrs) - 1})"
     )
 
-    return {
+    coinbase_utxos: list[dict[str, Any]] = []
+    if not mask:
+        for item in utxos_raw:
+            if not isinstance(item, dict):
+                continue
+            u = item.get("utxo") or {}
+            if not u.get("is_coinbase"):
+                continue
+            ih = _item_hash(item)
+            op = item.get("outpoint") or {}
+            try:
+                hgt = int(op.get("height"))
+                oi = int(op.get("out_index") or 0)
+                amt = int((u.get("output") or {}).get("amount") or 0)
+            except (TypeError, ValueError):
+                continue
+            if ih is not None:
+                coinbase_utxos.append({"hash": ih, "height": hgt, "out_index": oi, "amount_grains": amt})
+        coinbase_utxos.sort(key=lambda d: -int(d["height"]))
+
+    per_address: list[dict[str, Any]] = []
+    if not mask:
+        bal_by_hash: dict[str, int] = {}
+        cnt_by_hash: dict[str, int] = {}
+        for item in utxos_raw:
+            ih = _item_hash(item)
+            if ih is None:
+                continue
+            out_o = ((item.get("utxo") or {}).get("output") or {})
+            try:
+                amt = int(out_o.get("amount") or 0)
+            except (TypeError, ValueError):
+                continue
+            bal_by_hash[ih] = bal_by_hash.get(ih, 0) + amt
+            cnt_by_hash[ih] = cnt_by_hash.get(ih, 0) + 1
+        track_entries: list[tuple[str, int, str]] = []
+        seen_th: set[str] = set()
+        for a in list(addresses) + extras:
+            try:
+                _net, ver, hh = parse_scruple_address(a)
+            except ValueError:
+                continue
+            if hh in seen_th:
+                continue
+            seen_th.add(hh)
+            track_entries.append((hh, ver, a.strip()))
+        for hh, ver, a_str in track_entries:
+            per_address.append({
+                "hash": hh,
+                "address": a_str,
+                "version": ver,
+                "balance_grains": bal_by_hash.get(hh, 0),
+                "utxos": cnt_by_hash.get(hh, 0),
+            })
+        per_address.sort(key=lambda d: (-int(d["balance_grains"]), str(d["hash"])))
+
+    out = {
         "ok": True,
         "configured": True,
         "masked": mask,
         "addresses": display_addrs,
         "masked_address": summary_addr,
-        "utxo_count": len(utxos_raw),
+        "utxo_count": watch_utxo_count,
         "mature_grains": mature_grains,
         "mature_xsl": round(mature_grains / GRAINS_PER_XSL, 8),
         "immature_grains": immature_grains,
@@ -352,6 +480,11 @@ def build_watch_only_snapshot(
         "immature_blocks": immature_blocks,
         "recent_events": recent_events,
     }
+    if per_address:
+        out["per_address"] = per_address
+    if coinbase_utxos:
+        out["coinbase_utxos"] = coinbase_utxos
+    return out
 
 
 def fetch_watch_only_snapshot(
@@ -361,28 +494,32 @@ def fetch_watch_only_snapshot(
     coinbase_maturity: int = 24,
     mask: bool = True,
     history_limit: int = 15,
+    extra_addresses: list[str] | None = None,
 ) -> dict[str, Any]:
     """Query watch-only UTXOs, coinbase maturity countdowns, and sanitized history."""
-    if not addresses:
+    extras = [a for a in (extra_addresses or []) if a not in addresses]
+    if not addresses and not extras:
         return {"ok": False, "configured": False}
 
     addr_hashes: list[str] = []
     seen_hashes: set[str] = set()
-    for addr in addresses:
+    for addr in list(addresses) + extras:
         _, _, h = parse_scruple_address(addr)
         if h not in seen_hashes:
             seen_hashes.add(h)
             addr_hashes.append(h)
+    watch_hashes = [parse_scruple_address(a)[2] for a in addresses]
 
     utxos_raw = client.call("utxos", {"addr_hashes": addr_hashes})
     hist_raw: Any = None
-    try:
-        hist_raw = client.call(
-            "address_history",
-            {"addr_hashes": addr_hashes, "include_mempool": True, "limit": history_limit},
-        )
-    except RpcError:
-        hist_raw = None
+    if watch_hashes:
+        try:
+            hist_raw = client.call(
+                "address_history",
+                {"addr_hashes": watch_hashes, "include_mempool": True, "limit": history_limit},
+            )
+        except RpcError:
+            hist_raw = None
 
     return build_watch_only_snapshot(
         addresses=addresses,
@@ -392,4 +529,5 @@ def fetch_watch_only_snapshot(
         coinbase_maturity=coinbase_maturity,
         mask=mask,
         history_limit=history_limit,
+        extra_addresses=extras,
     )

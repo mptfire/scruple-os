@@ -16,6 +16,7 @@ from typing import Any
 from . import __version__
 from .collector import (
     append_jsonl,
+    sync_push_net_headers,
     collect_once,
     detect_local_node_data_dir,
     push_record,
@@ -43,7 +44,7 @@ def _add_common_config_flags(p: argparse.ArgumentParser) -> None:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="scruple-os",
-        description="ScrupleOS — AxeOS-style CPU mining dashboard for Scruple (XSL)",
+        description="ScrupleOS — watch-only Scruple (XSL) mining dashboard",
     )
     parser.add_argument("--version", action="version", version=f"scruple-os {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -156,6 +157,12 @@ def _build_parser() -> argparse.ArgumentParser:
     ip.add_argument("--pool-miner-api", action="store_true")
     ip.add_argument("--nip46-enabled", action="store_true")
     ip.add_argument("--enable-ingest", action="store_true")
+    ip.add_argument("--auth-mode", choices=["none", "nostr"], default="")
+    ip.add_argument("--pool-api-url", default="")
+    ip.add_argument("--extra-pool-url", default="")
+    ip.add_argument("--push-url", default="")
+    ip.add_argument("--push-token-file", default="")
+    ip.add_argument("--push-token-stdin", action="store_true")
 
     ap_allow = sub.add_parser("allowlist", help="Manage Nostr allowlist in scruple-os.toml")
     al_sub = ap_allow.add_subparsers(dest="allowlist_cmd", required=True)
@@ -166,6 +173,19 @@ def _build_parser() -> argparse.ArgumentParser:
     al_add.add_argument("--config", default="scruple-os.toml")
 
     sub.add_parser("gen-token", help="Generate a 64-char hex secret token for ingest/metrics")
+
+    dp = sub.add_parser("demo", help="Run offline demo dashboard on loopback with synthetic data")
+    dp.add_argument("--port", type=int, default=8790, help="Loopback port (default 8790)")
+    dp.add_argument("--data-dir", default="", help="Optional data dir (default: temporary, removed on exit)")
+    dp.add_argument("--days", type=int, default=7, help="Days of synthetic telemetry to generate (default 7)")
+
+    tok = sub.add_parser("token", help="Manage ingest rig tokens file (add/list/remove)")
+    tok_sub = tok.add_subparsers(dest="token_cmd", required=True)
+    for tname, th in (("add", "Generate and store a new rig token"), ("remove", "Remove a rig token"), ("list", "List rig IDs (never token values)")):
+        tp = tok_sub.add_parser(tname, help=th)
+        if tname in ("add", "remove"):
+            tp.add_argument("rig_id", help="Rig ID (lowercase letters/digits/-/_)")
+        tp.add_argument("--file", default="", help="Tokens TOML path (default: SCRUPLE_OS_INGEST_TOKENS_FILE or ./ingest-tokens.toml)")
     return parser
 
 
@@ -197,6 +217,12 @@ def _run_init(args: argparse.Namespace) -> int:
     pool_miner_api = bool(args.pool_miner_api)
     nip46_enabled = args.nip46_enabled
     enable_ingest = args.enable_ingest
+    auth_mode_arg = (getattr(args, "auth_mode", "") or "").strip().lower()
+    pool_api_url = (getattr(args, "pool_api_url", "") or "").strip()
+    extra_pool_url = (getattr(args, "extra_pool_url", "") or "").strip()
+    push_url = (getattr(args, "push_url", "") or "").strip()
+    push_token_file = (getattr(args, "push_token_file", "") or "").strip()
+    push_token_stdin = bool(getattr(args, "push_token_stdin", False))
 
     if not args.non_interactive:
         target = _prompt("Deployment target (local/umbrel/start9/vps)", target).lower()
@@ -228,32 +254,54 @@ def _run_init(args: argparse.Namespace) -> int:
         pool_miner_api = True
     external_apis = pool_miner_api
 
-    mode = "local" if target == "local" else "server"
+    # Per-target defaults:
+    #   local: loopback bind, no auth.
+    #   umbrel/start9: container bind 0.0.0.0; Umbrel app_proxy model => mode local, auth none, unsafe_lan_no_auth=true.
+    #   vps: loopback behind reverse proxy, Nostr auth required, behind_tls default true.
     if not bind:
-        bind = "127.0.0.1"
+        bind = "0.0.0.0" if target in ("umbrel", "start9") else "127.0.0.1"
     base_path = normalize_base_path(base_path)
     if target == "vps" and not behind_tls:
         behind_tls = True
+    if target == "local":
+        mode = "local"
+        auth_mode = "none"
+    else:
+        auth_mode = auth_mode_arg or ("nostr" if target == "vps" else "none")
+        mode = "local" if auth_mode == "none" else "server"
+    unsafe_lan_no_auth = (target in ("umbrel", "start9") and auth_mode == "none") or (
+        auth_mode == "none" and bind not in ("127.0.0.1", "::1", "localhost")
+    )
 
+    validated_pool_url = ""
+    validated_extra_urls: list[str] = []
     try:
+        from .config import validate_upstream_url
+
         rig_id = validate_rig_id(rig_id)
         allowed_list: list[str] = []
         if allowed_npub.strip():
             npub_to_hex(allowed_npub.strip())
             allowed_list.append(allowed_npub.strip())
-        elif mode == "server":
-            raise ConfigError("server/umbrel/start9/vps target requires --allowed-npub")
+        elif auth_mode == "nostr":
+            raise ConfigError("server/umbrel/start9/vps with Nostr auth requires --allowed-npub")
         watch_list: list[str] = []
         if watch_addr.strip():
             if not is_valid_scruple_address(watch_addr.strip()):
                 raise ConfigError(f"Invalid Scruple watch-only address: {watch_addr!r}")
             watch_list.append(watch_addr.strip())
+        if pool_api_url:
+            validated_pool_url = validate_upstream_url(pool_api_url, "pool_api_url")
+        if extra_pool_url:
+            validated_extra_urls = [
+                validate_upstream_url(u, "extra_pool_url")
+                for u in [x.strip() for x in extra_pool_url.split(",") if x.strip()]
+            ]
     except (ValueError, ConfigError) as exc:
         sys.stderr.write(f"scruple-os init error: {exc}\n")
         return 2
 
     ingest_tok = secrets.token_hex(32) if enable_ingest else ""
-    auth_mode = "nostr" if mode == "server" else "none"
     npubs_toml = "[" + ", ".join(_toml_quote(k) for k in allowed_list) + "]"
     watch_toml = "[" + ", ".join(_toml_quote(a) for a in watch_list) + "]"
     rig_tokens_line = (
@@ -261,6 +309,23 @@ def _run_init(args: argparse.Namespace) -> int:
         if enable_ingest
         else "# rig_tokens = {}"
     )
+    push_token_path = ""
+    if push_token_stdin:
+        tok_in = sys.stdin.read().strip()
+        if len(tok_in) < 32:
+            sys.stderr.write("scruple-os init error: --push-token-stdin token must be >= 32 characters\n")
+            return 2
+        push_token_path = push_token_file or str(Path(args.output).with_suffix(".token"))
+        tp = Path(push_token_path).expanduser()
+        tp.parent.mkdir(parents=True, exist_ok=True)
+        tmp = tp.with_name(tp.name + ".tmp")
+        tmp.write_text(tok_in + "\n", encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        with open(tmp, "rb") as fh:
+            os.fsync(fh.fileno())
+        os.replace(tmp, tp)
+    elif push_token_file:
+        push_token_path = push_token_file
 
     toml_text = (
         f"[server]\n"
@@ -270,7 +335,8 @@ def _run_init(args: argparse.Namespace) -> int:
         f"port = {int(port)}\n"
         f"base_path = {_toml_quote(base_path)}\n"
         f"behind_tls = {'true' if behind_tls else 'false'}\n"
-        f"trust_proxy_headers = {'true' if target == 'vps' else 'false'}\n\n"
+        f"trust_proxy_headers = {'true' if target == 'vps' else 'false'}\n"
+        f"unsafe_lan_no_auth = {'true' if unsafe_lan_no_auth else 'false'}\n\n"
         f"[storage]\n"
         f"log_dir = {_toml_quote(log_dir)}\n\n"
         f"[auth]\n"
@@ -292,6 +358,10 @@ def _run_init(args: argparse.Namespace) -> int:
         + f"node_data_dir = {_toml_quote(node_data_dir)}\n"
         f"external_apis = {'true' if external_apis else 'false'}\n"
         f"pool_miner_api_enabled = {'true' if pool_miner_api else 'false'}\n"
+        + (f"pool_api_url = {_toml_quote(validated_pool_url)}\n" if validated_pool_url else "")
+        + (f"extra_pool_urls = [{', '.join(_toml_quote(u) for u in validated_extra_urls)}]\n" if validated_extra_urls else "")
+        + (f"push_url = {_toml_quote(push_url)}\n" if push_url else "")
+        + (f"push_token_file = {_toml_quote(push_token_path)}\n" if push_token_path else "")
     )
 
     out_path = Path(args.output)
@@ -311,6 +381,75 @@ def _run_init(args: argparse.Namespace) -> int:
         print(f"Generated ingest token for {rig_id} inside {out_path} (keep secret).")
     print(f"Run: python3 -m scruple_os serve --config {out_path}")
     return 0
+
+
+def _write_tokens_file(path: Path, body: str) -> None:
+    """Atomically write a tokens TOML file with mode 0600 (temp + fsync + os.replace)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(body, encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    with open(tmp, "rb") as fh:
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+
+
+def _run_token(args: argparse.Namespace) -> int:
+    """Manage the ingest rig tokens file (atomic chmod 600 writes, never prints existing tokens)."""
+    path_str = (getattr(args, "file", "") or "").strip() or os.environ.get("SCRUPLE_OS_INGEST_TOKENS_FILE", "").strip() or "ingest-tokens.toml"
+    path = Path(path_str).expanduser()
+    from .config import load_ingest_tokens_file, validate_ingest_tokens
+
+    raw: dict[str, str] = {}
+    if path.exists():
+        try:
+            raw = load_ingest_tokens_file(path)
+        except ConfigError as exc:
+            sys.stderr.write(f"scruple-os token: {exc}\n")
+            return 2
+    tokens = validate_ingest_tokens(raw) if raw else {}
+
+    cmd = args.token_cmd
+    if cmd == "list":
+        print(json.dumps({"file": str(path), "tokens": [{"rig_id": k, "token_length": len(v)} for k, v in sorted(tokens.items())]}, indent=2))
+        return 0
+
+    rid = args.rig_id
+    try:
+        rid = validate_rig_id(rid)
+    except ValueError as exc:
+        sys.stderr.write(f"scruple-os token: {exc}\n")
+        return 2
+
+    if cmd == "add":
+        tok = secrets.token_hex(32)
+        tokens[rid] = tok
+        body = "[rig_tokens]\n" + "".join(f"{_toml_quote(k)} = {_toml_quote(v)}\n" for k, v in sorted(tokens.items()))
+        try:
+            _write_tokens_file(path, body)
+        except OSError as exc:
+            sys.stderr.write(f"scruple-os token: cannot write {path}: {exc}\n")
+            return 2
+        print(f"Added token for {rid} to {path} (mode 0600).")
+        print(f"Token (shown once): {tok}")
+        return 0
+
+    if cmd == "remove":
+        if rid not in tokens:
+            sys.stderr.write(f"scruple-os token: rig {rid!r} not found in {path}\n")
+            return 2
+        del tokens[rid]
+        body = "[rig_tokens]\n" + "".join(f"{_toml_quote(k)} = {_toml_quote(v)}\n" for k, v in sorted(tokens.items()))
+        try:
+            _write_tokens_file(path, body)
+        except OSError as exc:
+            sys.stderr.write(f"scruple-os token: cannot write {path}: {exc}\n")
+            return 2
+        print(f"Removed token for {rid} from {path}.")
+        return 0
+
+    sys.stderr.write("scruple-os token: unknown subcommand\n")
+    return 2
 
 
 def _run_allowlist(args: argparse.Namespace) -> int:
@@ -408,13 +547,30 @@ def _run_collect(args: argparse.Namespace, cfg: Any) -> int:
             if not args.dry_run:
                 append_jsonl(target.log_dir, rec)
                 if cfg.collector_push_url:
+                    push_log_key = None
+                    lkf = getattr(cfg, "collector_push_logkey_file", None)
+                    if lkf is not None:
+                        try:
+                            push_log_key = lkf.read_text(encoding="utf-8").strip() or None
+                        except OSError:
+                            push_log_key = None
                     push_record(
                         rec,
                         push_url=cfg.collector_push_url,
                         rig_id=target.rig_id,
                         token=cfg.collector_push_token,
                         allow_insecure_http=cfg.collector_allow_insecure_http_push,
+                        log_key=push_log_key,
                     )
+                    try:
+                        sync_push_net_headers(target, cfg)
+                    except Exception as exc:
+                        sys.stderr.write(f"scruple-os net-headers sync note: {str(exc)[:120]}\n")
+                try:
+                    from .private_index import build_and_push_private_snapshot
+                    build_and_push_private_snapshot(target, cfg)
+                except Exception as priv_exc:
+                    sys.stderr.write(f"scruple-os private wallets note: {str(priv_exc)[:120]}\n")
         except Exception as exc:
             sys.stderr.write(f"scruple-os collect error: {exc}\n")
             if args.watch is None:
@@ -449,10 +605,20 @@ def main(argv: list[str] | None = None) -> int:
         return _run_init(args)
     if args.command == "allowlist":
         return _run_allowlist(args)
+    if args.command == "token":
+        return _run_token(args)
+    if args.command == "demo":
+        from .demo import run_demo
+        return run_demo(port=args.port, data_dir=(args.data_dir or None), days=args.days)
+
+    # cwd scruple-os.toml fallback when --config omitted (serve/collect/check-config)
+    cfg_path = args.config
+    if not cfg_path and Path("scruple-os.toml").is_file():
+        cfg_path = "scruple-os.toml"
 
     try:
         cfg = load_config(
-            config_path=args.config,
+            config_path=cfg_path,
             overrides=_overrides_from_args(args),
         )
     except ConfigError as exc:

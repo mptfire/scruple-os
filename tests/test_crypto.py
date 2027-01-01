@@ -56,6 +56,7 @@ def test_verify_schnorr_rejects_malformed_and_mutated() -> None:
 
 
 def test_npub_decode_and_rejects_nsec() -> None:
+    # Official BIP-340 spec test vector #0 (public)
     npub = "npub1lycg5qvjtrp3qjf5f7zl382j9x6nrjz9sdhenvyxq8c3808qxmus6gq266"
     assert (
         npub_to_hex(npub)

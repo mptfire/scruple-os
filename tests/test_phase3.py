@@ -97,6 +97,7 @@ def test_nip46_route_and_csp_when_enabled(tmp_path: Path) -> None:
             "bind": "127.0.0.1",
             "port": 0,
             "allowed_npubs": allowed_pub,
+            "expected_url": "http://127.0.0.1/api/v1/auth/login",
             "nip46_enabled": True,
             "nip46_relays": ["wss://nos.lol", "ws://192.0.2.10:4848"],
             "log_dir": tmp_path,

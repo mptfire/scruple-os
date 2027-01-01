@@ -1,22 +1,26 @@
 manifestVersion: 1
 id: scruple-os
 name: ScrupleOS
-tagline: Read-only CPU mining & watch-only dashboard for Scruple (XSL)
+tagline: Watch-only mining fleet, chain & rich-list dashboard for Scruple (XSL)
 category: bitcoin
-version: "0.1.0"
+version: "1.0.0"
 port: 8787
 description: >-
-  ScrupleOS is a lightweight, read-only AxeOS-style monitoring dashboard for
-  Scruple (XSL) RandomX CPU miners. It displays fleet hashrate, thermal and
-  efficiency telemetry, RandomX 2,048-block epoch progress, watch-only balances
-  with 24-block coinbase maturity countdowns, and supports Nostr NIP-98 / NIP-46
+  ScrupleOS is a lightweight, watch-only monitoring dashboard for Scruple (XSL)
+  RandomX CPU miners. It displays fleet hashrate, thermal and efficiency
+  telemetry, RandomX 2,048-block epoch progress, watch-only balances with
+  24-block coinbase maturity countdowns, hashrate skyline candles, a rich-list
+  bubble field, and a chain overview, and supports Nostr NIP-98 / NIP-46
   authentication plus signed per-rig HTTPS telemetry ingest.
 developer: ScrupleOS Contributors
 website: https://github.com/mptfire/scruple-os
 repo: https://github.com/mptfire/scruple-os
 support: https://github.com/mptfire/scruple-os/issues
 submitter: ScrupleOS
-releaseNotes: Initial release with multi-rig fleet telemetry, watch-only maturity tracking, Prometheus /metrics, and Nostr auth.
+releaseNotes: >-
+  1.0.0 — first public release: Mining, Skyline, Field, Rich List, Chain
+  Overview, optional Private Wallets page, offline demo mode, and Docker /
+  Umbrel / VPS deployment kits.
 dependencies: []
 path: ""
 defaultUsername: ""

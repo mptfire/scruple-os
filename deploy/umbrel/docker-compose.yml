@@ -7,27 +7,44 @@ services:
       APP_PORT: 8787
 
   web:
-    build: ../..
-    image: scruple-os:0.1.0
+    image: ${SCRUPLE_OS_IMAGE:-ghcr.io/mptfire/scruple-os:1.0.0}
     restart: on-failure
     user: "1000:1000"
     read_only: true
     tmpfs:
-      - /tmp
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
     volumes:
+      # umbrelOS creates/owns ${APP_DATA_DIR} for the app; the container runs as 1000:1000.
+      # If Docker auto-creates the host dir as root:root the container cannot write /data —
+      # ensure ${APP_DATA_DIR}/data exists owned by uid 1000 before first start.
       - ${APP_DATA_DIR}/data:/data
     environment:
-      SCRUPLE_OS_MODE: "${SCRUPLE_OS_MODE:-server}"
+      # Default: Umbrel app_proxy enforces Umbrel login, so the container runs LAN-no-auth mode.
+      # For direct HTTPS/reverse-proxy exposure instead, set SCRUPLE_OS_MODE=server,
+      # SCRUPLE_OS_AUTH_MODE=nostr (+ ALLOWED_NPUBS, EXPECTED_URL) and UNSAFE_LAN_NO_AUTH=false.
+      SCRUPLE_OS_MODE: "${SCRUPLE_OS_MODE:-local}"
       SCRUPLE_OS_DEPLOY_TARGET: "umbrel"
       SCRUPLE_OS_BIND: "0.0.0.0"
       SCRUPLE_OS_PORT: "8787"
       SCRUPLE_OS_LOG_DIR: "/data/logs"
-      SCRUPLE_OS_AUTH_MODE: "${SCRUPLE_OS_AUTH_MODE:-nostr}"
+      SCRUPLE_OS_AUTH_MODE: "${SCRUPLE_OS_AUTH_MODE:-none}"
+      SCRUPLE_OS_UNSAFE_LAN_NO_AUTH: "${SCRUPLE_OS_UNSAFE_LAN_NO_AUTH:-true}"
       SCRUPLE_OS_ALLOWED_NPUBS: "${SCRUPLE_OS_ALLOWED_NPUBS:-}"
       SCRUPLE_OS_EXPECTED_URL: "${SCRUPLE_OS_EXPECTED_URL:-}"
       SCRUPLE_OS_INGEST_ENABLED: "${SCRUPLE_OS_INGEST_ENABLED:-true}"
       SCRUPLE_OS_INGEST_TOKENS_FILE: "/data/ingest-tokens.toml"
+      SCRUPLE_OS_INGEST_RIG_TOKENS: "${SCRUPLE_OS_INGEST_RIG_TOKENS:-}"
+      SCRUPLE_OS_WATCH_ONLY_ADDRESSES: "${SCRUPLE_OS_WATCH_ONLY_ADDRESSES:-}"
+      SCRUPLE_OS_WATCH_ONLY_MASK: "${SCRUPLE_OS_WATCH_ONLY_MASK:-false}"
+      SCRUPLE_OS_WATCH_ONLY_LABELS: "${SCRUPLE_OS_WATCH_ONLY_LABELS:-}"
+      SCRUPLE_OS_POOL_API_URL: "${SCRUPLE_OS_POOL_API_URL:-}"
+      SCRUPLE_OS_CHAIN_BOARD_URL: "${SCRUPLE_OS_CHAIN_BOARD_URL:-}"
+      SCRUPLE_OS_RICHLIST_URL: "${SCRUPLE_OS_RICHLIST_URL:-}"
+      SCRUPLE_OS_RICHLIST_EXTRA_ADDRESSES: "${SCRUPLE_OS_RICHLIST_EXTRA_ADDRESSES:-}"
+      SCRUPLE_OS_RICHLIST_LABELS: "${SCRUPLE_OS_RICHLIST_LABELS:-}"
+      SCRUPLE_OS_PRIVATE_WALLETS_ENABLED: "${SCRUPLE_OS_PRIVATE_WALLETS_ENABLED:-false}"
+      SCRUPLE_OS_PRIVATE_PAGE_TOKEN_HASH: "${SCRUPLE_OS_PRIVATE_PAGE_TOKEN_HASH:-}"

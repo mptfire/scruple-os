@@ -8,6 +8,7 @@ import pytest
 
 from scruple_os.config import ConfigError, load_config
 
+# Official BIP-340 spec test vector #0 (public)
 SAMPLE_NPUB = "npub1lycg5qvjtrp3qjf5f7zl382j9x6nrjz9sdhenvyxq8c3808qxmus6gq266"
 SAMPLE_PUB_HEX = "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9"
 SAMPLE_NSEC = "nsec1vl029mgpspedva04g90vltkh6fvh240zqtv9k0t9af8935ke9laqsnlfe5"
@@ -47,6 +48,7 @@ def test_non_loopback_allows_nostr_auth_with_valid_npub(tmp_path: Path) -> None:
             "bind": "0.0.0.0",
             "auth_mode": "nostr",
             "allowed_npubs": SAMPLE_NPUB,
+            "expected_url": "http://192.168.1.50:8787/api/v1/auth/login",
             "log_dir": tmp_path,
         },
     )
@@ -97,6 +99,7 @@ log_dir = "{tmp_path}"
 [auth]
 mode = "nostr"
 allowed_npubs = ["{SAMPLE_NPUB}"]
+expected_url = "https://scruple.example.org/scruple/api/v1/auth/login"
 session_ttl_secs = 3600
 """,
         encoding="utf-8",

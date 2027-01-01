@@ -5,12 +5,9 @@ const fmt = (n, d = 1) => (n === null || n === undefined) ? "—" : Number(n).to
 const fmtXs = x => (x === null || x === undefined) ? "—" : (x < 0.01 ? Number(x).toFixed(6) : Number(x).toFixed(4)) + " XSL";
 
 let fleet = null, rigState = null, wallet = null, hist = [], histSummary = {};
-let selectedRig = null, hoursSel = 6, metricSel = "hps", healthTarget = "";
-let chartStyle = "osc", chartHoverX = null;
-try {
-  const savedStyle = localStorage.getItem("scrupleos.chartStyle");
-  if (savedStyle === "osc" || savedStyle === "bars" || savedStyle === "step") chartStyle = savedStyle;
-} catch (_) {}
+let selectedRig = null, hoursSel = 24, metricSel = "hps", healthTarget = "";
+let chartHoverT = null, histLoadedKey = "", histReqSeq = 0, histAbort = null, chartDispCache = [];
+let chainLive = {height: null, lastBlockTs: null, targetSecs: 300, etaBase: null, etaAt: 0};
 let pollTimer = null, histTimer = null;
 let authStatus = {auth_required: false, nip46_enabled: false, nip46_relays: []};
 let nip46Gen = 0, nip46Loaded = false;
@@ -95,8 +92,8 @@ function startPolling() {
   stopPolling();
   refreshAll();
   fetchHist(hoursSel);
-  pollTimer = setInterval(refreshAll, 5000);
-  histTimer = setInterval(() => fetchHist(hoursSel), 120000);
+  pollTimer = setInterval(refreshAll, 30000);
+  histTimer = setInterval(() => { if (!$("pageMining").classList.contains("hidden")) fetchHist(hoursSel); }, 120000);
 }
 
 async function loadNip46Bundle() {
@@ -146,6 +143,7 @@ async function submitSignedLogin(ev, body) {
   $("gate").classList.add("hidden");
   $("logoutBtn").classList.toggle("hidden", !authStatus.auth_required);
   startPolling();
+  initVersusPanel();
 }
 
 async function doSignInExt() {
@@ -252,13 +250,35 @@ $("logoutBtn").addEventListener("click", async () => {
   $("gate").classList.remove("hidden");
 });
 
+function updateKeyChip(st) {
+  const el = $("chipKey");
+  if (!el) return;
+  // the log-key chip is only meaningful where log-at-rest encryption is used (vps)
+  if (st && st.deploy_target && st.deploy_target !== "vps") {
+    el.classList.add("hidden");
+    return;
+  }
+  el.classList.remove("hidden");
+  const lk = (st && st.log_key) || {};
+  if (lk.present) {
+    el.textContent = "log key ✓";
+    el.className = "chip ok";
+    el.title = lk.delivered_at ? ("delivered " + lk.delivered_at + " (memory only)") : "in memory";
+  } else {
+    el.textContent = "log key ✗";
+    el.className = "chip warn";
+    el.title = "waiting for collector push (≤60s after restart)";
+  }
+}
+
 async function refreshAll() {
   try {
     const rigUrl = selectedRig ? ("api/v1/rig/" + encodeURIComponent(selectedRig)) : "api/v1/state";
-    const [fRes, rRes, wRes] = await Promise.all([
+    const [fRes, rRes, wRes, kRes] = await Promise.all([
       fetch("api/v1/fleet", {credentials: "same-origin"}),
       fetch(rigUrl, {credentials: "same-origin"}),
       fetch("api/v1/wallet", {credentials: "same-origin"}),
+      fetch("api/v1/auth/status", {credentials: "same-origin"}),
     ]);
     if (fRes.status === 401 || rRes.status === 401) {
       stopPolling();
@@ -270,27 +290,47 @@ async function refreshAll() {
     if (rRes.ok) rigState = await rRes.json();
     else if (rRes.status === 404) $("fresh").textContent = "waiting for telemetry records…";
     if (wRes.ok) wallet = await wRes.json();
+    if (kRes.ok) updateKeyChip(await kRes.json());
     render();
   } catch (e) {
     $("fresh").textContent = "reconnecting…";
   }
 }
 
+const currentHistKey = () => hoursSel + "|" + (selectedRig || "");
+
 async function fetchHist(h) {
+  const seq = ++histReqSeq;
+  if (histAbort) histAbort.abort();
+  const ctrl = new AbortController();
+  histAbort = ctrl;
   const q = "api/v1/history?hours=" + encodeURIComponent(h) + (selectedRig ? "&rig=" + encodeURIComponent(selectedRig) : "");
-  const r = await fetch(q, {credentials: "same-origin"});
-  if (!r.ok) return;
-  const j = await r.json().catch(() => ({}));
-  hist = j.points || [];
-  histSummary = j.summary || {};
-  renderChartSummary();
-  drawSpark();
+  $("chartBox").classList.add("busy");
+  try {
+    const r = await fetch(q, {credentials: "same-origin", signal: ctrl.signal});
+    if (!r.ok || seq !== histReqSeq) return;
+    const j = await r.json().catch(() => ({}));
+    if (seq !== histReqSeq) return;
+    hist = j.points || [];
+    histSummary = j.summary || {};
+    histLoadedKey = hoursSel + "|" + (selectedRig || "");
+    chartHoverT = null;
+    renderChartSummary();
+    drawChart();
+  } catch (e) {
+    if (e && e.name !== "AbortError" && seq === histReqSeq) $("chartHover").textContent = "history unavailable";
+  } finally {
+    if (seq === histReqSeq) $("chartBox").classList.remove("busy");
+  }
 }
 
 $("rangeGrp").querySelectorAll("button").forEach(btn => {
   btn.addEventListener("click", () => {
-    hoursSel = Number(btn.getAttribute("data-h"));
+    const nextH = Number(btn.getAttribute("data-h"));
+    if (nextH === hoursSel && histLoadedKey === currentHistKey()) return;
+    hoursSel = nextH;
     $("rangeGrp").querySelectorAll("button").forEach(b => b.classList.toggle("on", b === btn));
+    $("chartBox").classList.add("busy");
     fetchHist(hoursSel);
   });
 });
@@ -299,38 +339,25 @@ function setMetric(m) {
   metricSel = m;
   $("mHps").classList.toggle("on", m === "hps");
   $("mTemp").classList.toggle("on", m === "tctl");
+  chartHoverT = null;
   renderChartSummary();
   drawChart();
 }
 $("mHps").addEventListener("click", () => setMetric("hps"));
 $("mTemp").addEventListener("click", () => setMetric("tctl"));
 
-function syncStyleButtons() {
-  document.querySelectorAll("#styleGrp button").forEach(b => {
-    b.classList.toggle("on", b.dataset.s === chartStyle);
-  });
-}
-syncStyleButtons();
-document.querySelectorAll("#styleGrp button").forEach(b => {
-  b.addEventListener("click", () => {
-    const s = b.dataset.s;
-    if (s !== "osc" && s !== "bars" && s !== "step") return;
-    chartStyle = s;
-    try { localStorage.setItem("scrupleos.chartStyle", s); } catch (_) {}
-    syncStyleButtons();
-    drawChart();
-  });
-});
-
 function switchTab(name) {
   $("tabWorkers").classList.toggle("on", name === "workers");
+  $("tabChain").classList.toggle("on", name === "chain");
   $("tabLedger").classList.toggle("on", name === "ledger");
   $("tabSecurity").classList.toggle("on", name === "security");
   $("paneWorkers").classList.toggle("hidden", name !== "workers");
+  $("paneChain").classList.toggle("hidden", name !== "chain");
   $("paneLedger").classList.toggle("hidden", name !== "ledger");
   $("paneSecurity").classList.toggle("hidden", name !== "security");
 }
 $("tabWorkers").addEventListener("click", () => switchTab("workers"));
+$("tabChain").addEventListener("click", () => switchTab("chain"));
 $("tabLedger").addEventListener("click", () => switchTab("ledger"));
 $("tabSecurity").addEventListener("click", () => switchTab("security"));
 
@@ -359,6 +386,7 @@ async function fetchLogs() {
 setInterval(() => {
   const d = new Date();
   $("clock").textContent = d.toLocaleTimeString([], {hour12: false}) + " " + d.toLocaleDateString();
+  tickChainMotion();
 }, 1000);
 
 function meter(barEl, valEl, v, max, warnAt, unit = " °C") {
@@ -392,8 +420,11 @@ function renderFleetBar() {
     const dot = document.createElement("span");
     const stale = r.fresh && r.fresh.stale;
     dot.className = "dot " + (stale ? "bad" : (r.config_regression ? "warn" : (r.mining_active ? "ok" : "")));
+    if (stale) b.classList.add("stale");
     b.appendChild(dot);
-    b.appendChild(document.createTextNode(r.rig_id + " · " + fmt(r.total_hashrate_hps, 0) + " H/s"));
+    const freshAge = r.fresh && r.fresh.age_secs;
+    const freshTxt = stale ? " · STALE" : (freshAge !== null && freshAge !== undefined ? " · fresh " + fmtAge(freshAge) : "");
+    b.appendChild(document.createTextNode(r.rig_id + " · " + fmt(r.total_hashrate_hps, 0) + " H/s" + freshTxt));
     b.addEventListener("click", () => { selectedRig = r.rig_id; refreshAll(); fetchHist(hoursSel); });
     bar.appendChild(b);
   });
@@ -401,15 +432,24 @@ function renderFleetBar() {
 
 function renderChartSummary() {
   const isTemp = metricSel === "tctl";
+  const key = isTemp ? "tctl" : "hps";
   const unit = isTemp ? " °C" : " H/s";
   const dec = isTemp ? 1 : 0;
-  const avgVal = isTemp ? histSummary.avg_temp : histSummary.avg_hps;
-  const peakVal = isTemp ? histSummary.peak_temp : histSummary.peak_hps;
-  const minVal = isTemp ? histSummary.min_temp : histSummary.min_hps;
-  $("sumAvg").textContent = avgVal !== null && avgVal !== undefined ? fmt(avgVal, dec) + unit : "—";
-  $("sumPeak").textContent = peakVal !== null && peakVal !== undefined ? fmt(peakVal, dec) + unit : "—";
-  $("sumMin").textContent = minVal !== null && minVal !== undefined ? fmt(minVal, dec) + unit : "—";
-  $("sumSpan").textContent = histSummary.span_secs ? fmtAge(histSummary.span_secs) : "—";
+  $("chartHeading").textContent = isTemp ? "temperature history" : "hashrate history";
+  $("chartTitle").textContent = (isTemp ? "TEMP" : "HASHRATE") + " · " + (hoursSel >= 168 ? (hoursSel / 24) + "D" : hoursSel + "H");
+  const pts = (hist || []).filter(p => p && p[key] !== null && p[key] !== undefined);
+  if (!pts.length) {
+    ["sumAvg", "sumPeak", "sumMin", "sumSpan"].forEach(id => { $(id).textContent = "—"; });
+    return;
+  }
+  const vals = pts.map(p => Number(p[key]));
+  const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
+  const lo = Math.min(...vals), hi = Math.max(...vals);
+  const span = pts.length >= 2 ? Number(pts[pts.length - 1].t) - Number(pts[0].t) : 0;
+  $("sumAvg").textContent = fmt(avg, dec) + unit;
+  $("sumPeak").textContent = fmt(hi, dec) + unit;
+  $("sumMin").textContent = fmt(lo, dec) + unit;
+  $("sumSpan").textContent = span > 0 ? fmtAge(span) : "<1m";
 }
 
 function render() {
@@ -427,6 +467,12 @@ function render() {
   const soloOnly = (mn.mode === "xsl-solo" && !(pm && pm.ok)) || (!hasPool && Boolean(solo.active || solo.enabled));
 
   const stale = fr.stale === true || fr.age_secs > 300;
+  const freshChip = $("chipFresh");
+  if (freshChip) {
+    const ageS = fr.age_secs;
+    freshChip.textContent = (stale ? "STALE " : "fresh ") + (ageS !== null && ageS !== undefined ? fmtAge(ageS) + " ago" : "—");
+    freshChip.className = "chip " + (stale ? "bad" : "ok");
+  }
   const workerRows = (fleet && !selectedRig ? fleet.workers : s.workers) || [];
   const activeWorkers = fleet && !selectedRig ? fleet.active_workers : workerRows.filter(w => w.active).length;
 
@@ -451,27 +497,25 @@ function render() {
     : (activeWorkers + "/" + workerRows.length + " workers active");
   $("hpsSub").textContent = countStr + cpuShort;
 
-  $("stWorkers").textContent = workerRows.length ? (activeWorkers + " / " + workerRows.length) : "0";
-  const uptimeStr = s.uptime_secs !== null && s.uptime_secs !== undefined ? ("up " + fmtAge(s.uptime_secs)) : thrText;
-  const poolRej = pm.ok ? pm.rejected_shares : poolM.rejected;
-  $("stWorkersSub").textContent = hasPool ? ("rej " + (poolRej ?? 0) + " · " + uptimeStr) : uptimeStr;
+  $("kWorkers").textContent = workerRows.length ? (activeWorkers + " / " + workerRows.length) : "0";
+  const soloHpsNow = solo.hashrate_hps || 0;
+  const poolWorkersHps = workerRows.filter(w => w && w.mode === "pool" && w.active)
+    .reduce((acc, w) => acc + Number(w.hashrate_hps || 0), 0);
+  $("kWorkersSub").textContent = (soloHpsNow > 0 || poolWorkersHps > 0)
+    ? ("solo " + fmtHps(soloHpsNow) + " · pool " + fmtHps(poolWorkersHps))
+    : (s.uptime_secs ? "up " + fmtAge(s.uptime_secs) : thrText);
 
-  $("stEff").textContent = der.hashes_per_watt ? fmt(der.hashes_per_watt, 1) + " H/W" : (pwr.watts ? fmt(pwr.watts, 0) + " W" : "—");
-  const kwhText = daily.kwh_today !== null && daily.kwh_today !== undefined ? (fmt(daily.kwh_today, 3) + " kWh today") : (pwr.kwh_day_est ? fmt(pwr.kwh_day_est, 2) + " kWh/d est" : "");
-  $("stWatts").textContent = pwr.watts
-    ? (fmt(pwr.watts, 0) + " W (" + (pwr.source || "rapl") + ")" + (kwhText ? " · " + kwhText : ""))
-    : (kwhText || "power n/a");
+  const kwhText = daily.kwh_today !== null && daily.kwh_today !== undefined ? (fmt(daily.kwh_today, 2) + " kWh today") : (pwr.kwh_day_est ? fmt(pwr.kwh_day_est, 2) + " kWh/d est" : "");
+  $("kPower").textContent = pwr.watts ? (fmt(pwr.watts, 0) + " W") : (der.hashes_per_watt ? fmt(der.hashes_per_watt, 1) + " H/W" : "—");
+  $("kPowerSub").textContent = (der.hashes_per_watt ? (fmt(der.hashes_per_watt, 1) + " H/W") : "efficiency n/a") + (kwhText ? (" · " + kwhText) : "");
 
-  const hrsToday = daily.hours_mined_today !== null && daily.hours_mined_today !== undefined ? (fmt(daily.hours_mined_today, 2) + "h today") : "—";
-  $("stHoursToday").textContent = hrsToday;
-  const evText = der.expected_xsl_day_window !== null && der.expected_xsl_day_window !== undefined ? (fmtXs(der.expected_xsl_day_window) + "/d") : "—";
-  const etaText = (!hasPool || mn.mode === "xsl-solo") && der.solo_expected_hours_per_block
-    ? (" · ~" + fmt(der.solo_expected_hours_per_block, 0) + "h/blk")
-    : "";
-  $("stEvSub").textContent = evText + etaText;
+  const hrsToday = daily.hours_mined_today !== null && daily.hours_mined_today !== undefined ? (fmt(daily.hours_mined_today, 1) + "h today") : "—";
+  const evRaw = der.expected_xsl_day_window !== null && der.expected_xsl_day_window !== undefined ? der.expected_xsl_day_window : der.expected_xsl_day_24h;
+  $("kExp").textContent = evRaw !== null && evRaw !== undefined ? (fmtXs(evRaw) + "/d") : "—";
+  const etaText = der.solo_expected_hours_per_block ? ("~" + fmt(der.solo_expected_hours_per_block, 0) + "h/blk solo") : "";
+  $("kExpSub").textContent = [etaText, hrsToday !== "—" ? hrsToday + " mined" : ""].filter(Boolean).join(" · ") || "—";
 
   const blocksCount = fleet && !selectedRig ? fleet.blocks_found_total : (der.blocks_found_total ?? 0);
-  $("stBlocks").textContent = String(blocksCount ?? 0) + " blk";
 
   // Watch-Only Wallet & Rewards
   const wo = (wallet && wallet.ok) ? wallet : (s.watch_only || {});
@@ -480,7 +524,15 @@ function render() {
   ["lblWoMature", "woMature", "lblWoImmature", "woImmature", "lblWoTotal", "woTotal"].forEach(id => {
     $(id).classList.toggle("hidden", !hasNodeWallet);
   });
-  $("woPayoutAddr").textContent = payoutDisplay;
+  const addrWrap = $("woPayoutAddr");
+  clearEl(addrWrap);
+  const fullAddrs = (Array.isArray(wo.addresses) && wo.addresses.length ? wo.addresses : [payoutDisplay]).filter(Boolean);
+  fullAddrs.forEach(a => {
+    const line = document.createElement("div");
+    line.className = "addrline";
+    line.textContent = a;
+    addrWrap.appendChild(line);
+  });
   $("woMature").textContent = wo.mature_xsl !== undefined && wo.mature_xsl !== null ? fmtXs(wo.mature_xsl) : "—";
   $("woImmature").textContent = wo.immature_xsl !== undefined && wo.immature_xsl !== null ? fmtXs(wo.immature_xsl) : "—";
   $("woTotal").textContent = wo.total_xsl !== undefined && wo.total_xsl !== null ? fmtXs(wo.total_xsl) : "—";
@@ -491,36 +543,25 @@ function render() {
     $("woTargetPill").className = "pill ok";
     $("woNoNodeNote").classList.add("hidden");
     $("woNoNodeNote").textContent = "";
-    const rewardEst = wo.total_xsl !== undefined && wo.total_xsl !== null ? fmtXs(wo.total_xsl) : (blocksCount ? (blocksCount + " blk") : "0.0000 XSL");
-    $("stRewards").textContent = (poolPendingXsl !== null && poolPendingXsl !== undefined && !soloOnly)
-      ? (rewardEst + " · pend " + fmtXs(poolPendingXsl))
-      : ("wallet " + rewardEst);
-    if (soloOnly) {
-      $("woExtraLabel").textContent = "utxos / blocks";
-      $("woUtxoPool").textContent = (wo.utxo_count ?? "—") + " utxos · " + String(blocksCount ?? 0) + " blk";
-    } else {
-      $("woExtraLabel").textContent = "utxos / pool unpaid";
-      const paidTxt = (pm.ok && pm.paid_xsl !== null && pm.paid_xsl !== undefined) ? (" (paid " + fmtXs(pm.paid_xsl) + ")") : "";
-      $("woUtxoPool").textContent = (wo.utxo_count ?? "—") + " / " + (poolPendingXsl !== null && poolPendingXsl !== undefined ? fmtXs(poolPendingXsl) + paidTxt : "—");
-    }
+    $("woExtraLabel").textContent = "utxos tracked";
+    $("woUtxoPool").textContent = (wo.utxo_count ?? 0) + " utxos" + (wo.immature_xsl ? (" · " + fmtXs(wo.immature_xsl) + " maturing") : "");
   } else {
     $("woTargetPill").textContent = (pm.ok || s.collector_transport === "pool-only") ? "pool only · no node" : (s.payout_address ? "no node RPC" : "unconfigured");
     $("woTargetPill").className = "pill";
-    if (!soloOnly) {
-      $("woExtraLabel").textContent = "pool unpaid / paid";
-      const pendTxt = (poolPendingXsl !== null && poolPendingXsl !== undefined) ? fmtXs(poolPendingXsl) : "—";
-      const paidOnlyTxt = (pm.ok && pm.paid_xsl !== null && pm.paid_xsl !== undefined) ? fmtXs(pm.paid_xsl) : null;
-      $("woUtxoPool").textContent = paidOnlyTxt !== null ? (pendTxt + " / " + paidOnlyTxt) : pendTxt;
-      $("stRewards").textContent = (poolPendingXsl !== null && poolPendingXsl !== undefined)
-        ? ("pool pend " + fmtXs(poolPendingXsl))
-        : (blocksCount ? (blocksCount + " blk") : "no node");
-    } else {
-      $("woExtraLabel").textContent = "blocks mined";
-      $("woUtxoPool").textContent = String(blocksCount ?? 0) + " blk";
-      $("stRewards").textContent = blocksCount ? (blocksCount + " blk") : "no node";
-    }
-    $("woNoNodeNote").textContent = "No Scruple node connected — showing minimal info only (zero third-party explorer APIs). Connect a local node in Settings for on-chain UTXOs.";
+    $("woExtraLabel").textContent = "blocks found";
+    $("woUtxoPool").textContent = String(blocksCount ?? 0);
+    $("woNoNodeNote").textContent = "No Scruple node connected — showing pool stats only. Connect a local node in Settings for on-chain UTXOs.";
     $("woNoNodeNote").classList.remove("hidden");
+  }
+  if (poolPendingXsl !== null && poolPendingXsl !== undefined) {
+    $("kPoolPend").textContent = fmtXs(poolPendingXsl);
+    const minPayGr = pool.min_payout_grains || 0;
+    const minPayTxt = minPayGr ? ("min " + fmtXs(minPayGr / 1e8)) : "";
+    const paidTxt = (pm.ok && pm.paid_xsl !== null && pm.paid_xsl !== undefined) ? ("paid " + fmtXs(pm.paid_xsl)) : "";
+    $("kPoolSub").textContent = [minPayTxt, paidTxt].filter(Boolean).join(" · ") || ((pm.pool_name || pool.pool_name || "pool") + " ledger");
+  } else {
+    $("kPoolPend").textContent = soloOnly ? "solo only" : "—";
+    $("kPoolSub").textContent = String(blocksCount ?? 0) + " blocks found";
   }
 
   const matEl = $("matList");
@@ -553,25 +594,31 @@ function render() {
     $(id).classList.toggle("hidden", !hasNode);
   });
   const epParts = [s.lan_ip, s.node_rpc_endpoint].filter(Boolean);
-  $("chEndpoint").textContent = epParts.length ? epParts.join(" · ") : (s.host || "—");
+  $("chEndpoint").textContent = s.node_rpc_endpoint || s.lan_ip || s.host || "—";
   const height = node.height ?? solo.height ?? pool.height;
   const lbTs = node.last_block_timestamp ?? pool.last_block_timestamp;
-  const lbAge = lbTs ? fmtAge(Date.now() / 1000 - Number(lbTs)) + " ago" : "—";
-  $("chHeight").textContent = (height ?? "—") + " · " + lbAge;
   const netHps = node.network_hashrate_hps || pool.network_hashrate_hps;
-  $("chNet").textContent = (netHps ? (netHps / 1e6).toFixed(2) + " MH/s" : "—") + " / " + (der.net_share_pct !== undefined && der.net_share_pct !== null ? der.net_share_pct.toFixed(3) + "%" : "—");
-  const fmtSecsMin = sec => {
-    const s = Math.max(0, Math.round(Number(sec)));
-    if (s < 60) return s + "s";
-    const m = Math.floor(s / 60), rem = s % 60;
-    return (rem ? (m + "m " + rem + "s") : (m + "m")) + " (" + s + "s)";
-  };
+  const poolShare = pool.pool_network_share_pct;
+  const shareTxt = poolShare !== null && poolShare !== undefined && pm.ok
+    ? ("pool " + Number(poolShare).toFixed(1) + "%")
+    : (der.net_share_pct !== null && der.net_share_pct !== undefined ? der.net_share_pct.toFixed(3) + "%" : "—");
+  $("chNet").textContent = netHps ? fmtHps(netHps) : "—";
   const avgBt = node.avg_block_time_secs ?? pool.avg_block_time_secs;
   const tgtBt = Number(pool.target_block_time_secs || 300);
-  $("chBlockTime").textContent = avgBt
-    ? (fmtSecsMin(avgBt) + " · target " + fmtSecsMin(tgtBt))
-    : ("target " + fmtSecsMin(tgtBt));
-  $("chMempool").textContent = (node.mempool ?? "—") + " tx · " + (node.peer_count ?? "—") + " peers";
+  $("chBlockTime").textContent = avgBt ? fmtClockAge(avgBt) : fmtClockAge(tgtBt);
+  $("chMempool").textContent = (node.mempool ?? pool.mempool_txs ?? "—") + " tx · " + (node.peer_count ?? "—") + " peers";
+
+  const effortPct = pool.current_effort_pct;
+  $("chEffort").textContent = (effortPct !== null && effortPct !== undefined) ? (fmt(effortPct, 0) + "% round effort") : (height ? ("Chain " + Number(height).toLocaleString()) : "Round clock");
+  chainLive = {
+    height: height !== null && height !== undefined ? Number(height) : null,
+    lastBlockTs: lbTs ? Number(lbTs) : null,
+    targetSecs: tgtBt > 0 ? tgtBt : 300,
+    etaBase: (pool.expected_block_eta_secs !== null && pool.expected_block_eta_secs !== undefined) ? Number(pool.expected_block_eta_secs) : null,
+    etaAt: Date.now() / 1000,
+  };
+  tickChainMotion();
+  renderBlockRhythm(node.recent_blocks || [], tgtBt);
 
   if (!hasNode) {
     $("posturePill").textContent = pool.ok ? "pool stats only" : "no node";
@@ -590,8 +637,8 @@ function render() {
   const epNum = node.randomx_epoch ?? pool.randomx_epoch;
   const epPct = node.randomx_epoch_progress_pct ?? pool.randomx_epoch_progress_pct;
   const epRem = node.randomx_blocks_until_rotation ?? pool.randomx_blocks_until_rotation;
-  $("epLabel").textContent = "RandomX epoch " + (epNum ?? "—") + (epPct !== null && epPct !== undefined ? " (" + epPct + "%)" : "");
-  $("epRem").textContent = epRem !== null && epRem !== undefined ? (epRem + " blocks to rotation") : "—";
+  $("epLabel").textContent = "RandomX epoch " + (epNum ?? "—") + (epPct !== null && epPct !== undefined ? " (" + Number(epPct).toFixed(1) + "%)" : "");
+  $("epRem").textContent = epRem !== null && epRem !== undefined ? (epRem + " blocks left") : "—";
   $("epBar").firstChild.style.width = epPct ? Math.max(0, Math.min(100, epPct)) + "%" : "0%";
 
   // Host health & hardware / selected worker inspector
@@ -687,8 +734,6 @@ function render() {
     }
     $("cpuModel").textContent = hh.cpu_model || "—";
     $("rigUptime").textContent = s.uptime_secs !== null && s.uptime_secs !== undefined ? fmtAge(s.uptime_secs) : "—";
-    $("hoursToday").textContent = hrsToday;
-    $("kwhToday").textContent = kwhText || "—";
 
     $("sensorPill").textContent = hh.temp_sensor || "hwmon";
     $("lblTemp1").textContent = hh.temp_sensor === "coretemp" ? "Package" : "Tctl / Temp";
@@ -701,13 +746,6 @@ function render() {
       ? hh.loadavg_1m.toFixed(1) + " / " + Math.round(hh.cpu_mhz_avg).toLocaleString() + " MHz" : "—";
     $("memUsed").textContent = (hh.mem_used_mib && hh.mem_total_mib) ? ((hh.mem_used_mib / 1024).toFixed(1) + " / " + (hh.mem_total_mib / 1024).toFixed(1) + " GiB") : "—";
     $("fanRpm").textContent = hh.fan_rpm !== null && hh.fan_rpm !== undefined ? hh.fan_rpm + " RPM" : "—";
-    $("xslDay24").textContent = der.expected_xsl_day_24h !== null && der.expected_xsl_day_24h !== undefined ? fmtXs(der.expected_xsl_day_24h) : "—";
-    $("poolPanel").classList.toggle("hidden", !hasPool);
-    if (hasPool) {
-      $("poolInfo").textContent = ((pm.ok && pm.pool_name) || pool.pool_name || "pool") + (pool.current_effort_pct !== undefined && pool.current_effort_pct !== null ? (" · " + Math.round(pool.current_effort_pct) + "%") : "");
-      const pplnsSuffix = (pm.ok && pm.estimated_pplns_share_pct !== null && pm.estimated_pplns_share_pct !== undefined) ? (" · PPLNS " + fmt(pm.estimated_pplns_share_pct, 2) + "%") : "";
-      $("poolPend").textContent = poolPendingXsl !== null && poolPendingXsl !== undefined ? (fmtXs(poolPendingXsl) + pplnsSuffix) : "—";
-    }
     $("totHashes").textContent = solo.total_hashes !== null && solo.total_hashes !== undefined ? solo.total_hashes.toLocaleString() : "—";
     const warns = (s.parse_warnings || []).length;
     $("warns").textContent = warns ? (warns + ": " + s.parse_warnings.join(", ")) : "none";
@@ -726,13 +764,13 @@ function render() {
 
   $("fresh").textContent = "fresh " + fmtAge(fr.age_secs) + " ago · schema v" + (s.schema_version || 1);
 
-  // Workers table
+  // Workers table (7 clean columns)
   const wb = $("workersBody");
   clearEl(wb);
   if (!workerRows.length) {
     const tr = document.createElement("tr");
     const td = makeCell("No active workers reported");
-    td.colSpan = 11;
+    td.colSpan = 7;
     tr.appendChild(td);
     wb.appendChild(tr);
   } else {
@@ -754,25 +792,54 @@ function render() {
         }
         render();
       });
-      tr.appendChild(makeCell(w.worker_id || "—"));
-      tr.appendChild(makeCell(w.rig_id || s.rig_id || "—"));
-      tr.appendChild(makeCell(w.mode || "—"));
-      tr.appendChild(makeCell(w.template_source || "—", w.template_source === "own-node" ? "pill ok" : "pill"));
-      tr.appendChild(makeCell(w.transport || "—", w.transport === "ws" ? "pill bad" : "pill ok"));
-      tr.appendChild(makeCell(w.hashrate_hps !== null && w.hashrate_hps !== undefined ? fmt(w.hashrate_hps, 0) + " H/s" : "—"));
-      tr.appendChild(makeCell(w.threads !== null && w.threads !== undefined ? String(w.threads) : "—"));
-      const shTxt = w.mode === "pool" ? ((w.accepted ?? 0) + " / " + (w.rejected ?? 0) + " rej") : ((w.blocks_found ?? 0) + " blk");
-      tr.appendChild(makeCell(shTxt));
+
+      const cName = document.createElement("td");
+      const nm = document.createElement("div");
+      nm.className = "wkname";
+      nm.textContent = w.worker_id || "—";
+      cName.appendChild(nm);
+      const subBits = [];
+      if (w.threads) subBits.push(w.threads + "T");
+      if (w.agent && w.source !== "pool_api") subBits.push(w.agent);
+      if (subBits.length) {
+        const sub = document.createElement("div");
+        sub.className = "wksub";
+        sub.textContent = subBits.join(" · ");
+        cName.appendChild(sub);
+      }
+      tr.appendChild(cName);
+
+      const poolCell = makeCell(poolShortLabel(w));
+      poolCell.title = (w.rig_id || "") + " · " + (w.transport || "") + " · " + (w.template_source || "");
+      tr.appendChild(poolCell);
+      tr.appendChild(makeCell(fmtHps(w.hashrate_hps)));
+
+      const shCell = document.createElement("td");
+      if (w.mode === "pool") {
+        shCell.appendChild(document.createTextNode(fmtCompactNum(w.accepted)));
+        if (w.rejected !== null && w.rejected !== undefined) {
+          const rs = document.createElement("span");
+          rs.className = "numsub";
+          rs.textContent = (w.rejected ? (w.rejected + " rej") : "0 rej");
+          shCell.appendChild(rs);
+        }
+        shCell.title = String(w.accepted ?? 0) + " accepted / " + String(w.rejected ?? 0) + " rejected";
+      } else {
+        shCell.textContent = String(w.blocks_found ?? 0) + " blk";
+      }
+      tr.appendChild(shCell);
+
       const upTxt = w.active
         ? (w.uptime_secs !== null && w.uptime_secs !== undefined ? ("up " + fmtAge(w.uptime_secs)) : "active")
         : (w.last_seen_secs !== null && w.last_seen_secs !== undefined ? ("seen " + fmtAge(w.last_seen_secs) + " ago") : "—");
       tr.appendChild(makeCell(upTxt));
       const hrsCell = (w.hours_today !== null && w.hours_today !== undefined) ? (fmt(w.hours_today, 1) + "h") : "—";
-      const schedCell = (w.schedule && w.schedule !== "24/7") ? (" · " + w.schedule) : "";
-      tr.appendChild(makeCell(hrsCell + schedCell));
-      const stName = w.status || (w.active ? "active" : "idle");
-      const stCls = stName === "active" ? "pill ok" : (stName === "offline" ? "pill bad" : (stName === "api-stale" ? "pill warn" : "pill"));
-      tr.appendChild(makeCell(stName, stCls));
+      tr.appendChild(makeCell(hrsCell));
+
+      const stRaw = w.status || (w.active ? "active" : "idle");
+      const stCls = stRaw === "active" ? "pill ok" : (stRaw === "offline" ? "pill bad" : (stRaw === "api-stale" ? "pill warn" : "pill"));
+      const stLabel = {active: "Active", offline: "Offline", "api-stale": "Stale", idle: "Idle"}[stRaw] || stRaw;
+      tr.appendChild(makeCell(stLabel, stCls));
       wb.appendChild(tr);
     });
   }
@@ -834,319 +901,486 @@ function render() {
     sb.appendChild(tr);
   });
 
+  renderChainExplorer(s, pool, node);
   drawChart();
 }
 
-function fmtAxisVal(v, isTemp) {
-  if (isTemp) return fmt(v, 0) + "°C";
-  if (v >= 1e6) return fmt(v / 1e6, 2) + "M";
-  if (v >= 1e3) return fmt(v / 1e3, 1) + "k";
-  return fmt(v, 0);
+function fmtHps(v) {
+  if (v === null || v === undefined) return "—";
+  const n = Number(v);
+  if (n >= 1e6) return (n / 1e6).toFixed(2) + " MH/s";
+  if (n >= 1e4) return (n / 1e3).toFixed(1) + " kH/s";
+  if (n >= 1e3) return (n / 1e3).toFixed(2) + " kH/s";
+  return fmt(n, 0) + " H/s";
 }
 
-function fmtShortTs(unixSec) {
-  if (!unixSec) return "—";
-  const d = new Date(unixSec * 1000);
-  const pad = n => String(n).padStart(2, "0");
-  return pad(d.getHours()) + ":" + pad(d.getMinutes());
+function fmtCompactNum(v) {
+  if (v === null || v === undefined) return "—";
+  const n = Number(v);
+  if (n >= 1e6) return (n / 1e6).toFixed(2) + "M";
+  if (n >= 1e4) return (n / 1e3).toFixed(1) + "k";
+  return String(Math.round(n));
 }
 
-function tempStrokeHex(tVal) {
-  if (tVal >= 82) return "#e74c3c";
-  if (tVal >= 74) return "#f39c12";
-  if (tVal >= 65) return "#a855f7";
-  return "#2ecc71";
+function fmtDurShort(secs) {
+  const t = Math.max(0, Math.round(Number(secs) || 0));
+  if (t < 60) return t + "s";
+  const m = Math.floor(t / 60), r = t % 60;
+  if (t < 3600) return r ? (m + "m " + r + "s") : (m + "m");
+  const h = Math.floor(m / 60);
+  return (m % 60 ? (h + "h " + (m % 60) + "m") : (h + "h"));
 }
+
+function fmtClockAge(secs) {
+  const t = Math.max(0, Math.floor(Number(secs) || 0));
+  if (t < 60) return t + "s";
+  if (t < 3600) {
+    const m = Math.floor(t / 60), r = t % 60;
+    return r ? (m + "m " + r + "s") : (m + "m");
+  }
+  return fmtAge(t);
+}
+
+function humanEta(secs) {
+  if (secs === null || secs === undefined) return "";
+  const s = Math.max(0, Math.round(Number(secs)));
+  if (s < 90) return "in about a minute";
+  if (s < 5400) return "in about " + Math.round(s / 60) + "m";
+  const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60);
+  return "in about " + (m ? (h + "h " + m + "m") : (h + "h"));
+}
+
+function fmtBytes(b) {
+  if (b === null || b === undefined) return "—";
+  const n = Number(b);
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + " MiB";
+  if (n >= 1024) return (n / 1024).toFixed(1) + " KiB";
+  return n + " B";
+}
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+function fmtTipTime(ts) {
+  const d = new Date(Number(ts) * 1000);
+  const p = n => String(n).padStart(2, "0");
+  return MONTHS[d.getMonth()] + " " + d.getDate() + ", " + p(d.getHours()) + ":" + p(d.getMinutes());
+}
+
+function poolShortLabel(w) {
+  if (!w) return "—";
+  if (w.mode === "solo" || w.transport === "local-rpc" || w.template_source === "own-node") return "Solo · own node";
+  const raw = String(w.rig_id || "").replace(/^pool\//, "").trim();
+  if (!raw) return w.pool_name || "Pool";
+  if (raw.includes(".")) return raw.split(/\s+/)[0];
+  const first = raw.split(/\s+/)[0].replace(/'s$/i, "");
+  return first || raw;
+}
+
+function fmtAxisTick(v, isTemp) {
+  if (isTemp) return Math.round(v) + "°";
+  if (v === 0) return "0";
+  const trim = (x, d) => x.toFixed(d).replace(/\.?0+$/, "");
+  if (v >= 1e6) return trim(v / 1e6, 2) + "M";
+  if (v >= 1e3) return trim(v / 1e3, 2) + "k";
+  return trim(v, v < 10 ? 1 : 0);
+}
+
+function niceCeil(v) {
+  if (v <= 0) return 1;
+  const p = Math.pow(10, Math.floor(Math.log10(v)));
+  const q = v / p;
+  const steps = [1, 1.2, 1.6, 2, 2.4, 3.2, 4, 4.8, 6, 6.4, 8, 10];
+  const m = steps.find(st => st >= q - 1e-9) || 10;
+  return m * p;
+}
+
+function medianStep(pts) {
+  if (pts.length < 2) return 60;
+  const ds = [];
+  for (let i = 1; i < pts.length; i++) {
+    const d = Number(pts[i].t) - Number(pts[i - 1].t);
+    if (d > 0) ds.push(d);
+  }
+  if (!ds.length) return 60;
+  ds.sort((a, b) => a - b);
+  return ds[Math.floor(ds.length / 2)] || 60;
+}
+
+function splitSegments(pts, gapSec) {
+  const segs = [];
+  let cur = [];
+  pts.forEach(p => {
+    if (cur.length && Number(p.t) - Number(cur[cur.length - 1].t) > gapSec) {
+      segs.push(cur);
+      cur = [];
+    }
+    cur.push(p);
+  });
+  if (cur.length) segs.push(cur);
+  return segs;
+}
+
+function smoothSegments(segs, winSec) {
+  if (!winSec) return segs.map(seg => seg.map(p => ({t: Number(p.t), v: Number(p.v), src: p})));
+  const half = winSec / 2;
+  return segs.map(seg => {
+    let lo = 0, hi = 0, sum = 0;
+    return seg.map((p, idx) => {
+      const t = Number(p.t);
+      while (hi < seg.length && Number(seg[hi].t) <= t + half) {
+        sum += Number(seg[hi].v); hi++;
+      }
+      while (lo < hi && Number(seg[lo].t) < t - half) {
+        sum -= Number(seg[lo].v); lo++;
+      }
+      const n = Math.max(1, hi - lo);
+      void idx;
+      return {t, v: sum / n, src: p.src || p};
+    });
+  });
+}
+
+function smoothingWindowFor(hours, isTemp) {
+  if (isTemp) return 0;
+  if (hours <= 6) return 0;
+  if (hours <= 36) return 20 * 60;
+  if (hours <= 240) return 3600;
+  return 3 * 3600;
+}
+
+const SVG_NS = "http:" + "//www.w3.org/2000/svg";
+function svgNode(tag, attrs) {
+  const el = document.createElementNS(SVG_NS, tag);
+  Object.keys(attrs || {}).forEach(k => el.setAttribute(k, String(attrs[k])));
+  return el;
+}
+function lineD(seg, px, py) {
+  return seg.map((p, i) => (i === 0 ? "M" : "L") + px(p.t).toFixed(1) + "," + py(p.v).toFixed(1)).join(" ");
+}
+
+function pickTimeTicks(t0, t1, count) {
+  const steps = [60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800, 259200, 604800, 1209600, 2592000];
+  const span = Math.max(1, t1 - t0);
+  const step = steps.find(st => span / st <= count) || steps[steps.length - 1];
+  const offset = new Date().getTimezoneOffset() * -60;
+  const first = Math.ceil((t0 + offset) / step) * step - offset;
+  const out = [];
+  for (let t = first; t <= t1; t += step) out.push({t, step});
+  return out;
+}
+
+let lastChartModel = null;
 
 function drawChart() {
-  const canvas = $("chartCanvas");
-  if (!canvas) return;
-  const ctx = canvas.getContext("2d");
-  const dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
-  const rect = canvas.getBoundingClientRect();
-  const W = Math.max(300, Math.round(rect.width || 760));
-  const H = Math.max(150, Math.round(rect.height || 176));
-  if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
-    canvas.width = Math.round(W * dpr);
-    canvas.height = Math.round(H * dpr);
-  }
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, W, H);
-
+  const mp = $("pageMining");
+  if (mp && mp.classList.contains("hidden")) { miningChartDirty = true; return; }
+  const svg = $("chartSvg");
+  if (!svg) return;
   const isTemp = metricSel === "tctl";
-  const rangeLbl = hoursSel >= 24 ? (hoursSel / 24) + "D" : hoursSel + "H";
-  const modeLbl = chartStyle === "bars" ? "SPECTRUM BARS" : (chartStyle === "step" ? "PULSE STEP" : "OSCILLOSCOPE");
-  $("chartTitle").textContent = (isTemp ? "TEMP " : "HASHRATE ") + modeLbl + " · " + rangeLbl;
-
   const valKey = isTemp ? "tctl" : "hps";
-  const valid = (hist || []).filter(p => p && p[valKey] !== null && p[valKey] !== undefined);
-  if (valid.length < 2) {
-    ctx.fillStyle = "#6d658a";
-    ctx.font = "11px monospace";
-    ctx.fillText("collecting telemetry…", 16, Math.round(H / 2));
-    $("axisStart").textContent = "—";
-    $("axisMid").textContent = "—";
-    $("axisEnd").textContent = "—";
+  const clearChartLayers = () => ["chartGrid", "chartAreas", "chartLines", "chartYAxis", "chartXAxis"].forEach(id => clearEl($(id)));
+  const hideOverlays = () => ["chartCursor", "chartDot", "chartTip"].forEach(id => $(id).classList.add("hidden"));
+
+  if (!hist.length || histLoadedKey !== currentHistKey()) {
+    clearChartLayers();
+    hideOverlays();
+    $("chartEmpty").classList.remove("hidden");
+    $("chartEmpty").textContent = "Loading telemetry history…";
+    $("chartNote").textContent = "";
+    $("chartHover").textContent = "";
+    chartDispCache = [];
+    lastChartModel = null;
+    return;
+  }
+
+  const raw = (hist || []).filter(p => p && p[valKey] !== null && p[valKey] !== undefined)
+    .map(p => ({t: Number(p.t), v: Number(p[valKey]), src: p}))
+    .sort((a, b) => a.t - b.t);
+
+  if (raw.length < 2) {
+    clearChartLayers();
+    hideOverlays();
+    $("chartEmpty").classList.remove("hidden");
+    $("chartEmpty").textContent = "History is still building. Samples are stored about every minute, so a line appears once there are two.";
+    $("chartNote").textContent = "";
     $("chartHover").textContent = "waiting for >= 2 samples";
+    chartDispCache = [];
+    lastChartModel = null;
     return;
   }
 
-  const PAD_L = 48;
-  const PAD_R = 10;
-  const plotW = Math.max(80, W - PAD_L - PAD_R);
-  const t0 = Number(valid[0].t);
-  const t1 = Number(valid[valid.length - 1].t);
-  const tSpan = Math.max(t1 - t0, 1);
-  $("axisStart").textContent = fmtShortTs(t0);
-  $("axisMid").textContent = fmtShortTs((t0 + t1) / 2);
-  $("axisEnd").textContent = fmtShortTs(t1);
+  const med = medianStep(raw);
+  const gapSec = Math.max(600, med * 3);
+  const winSec = smoothingWindowFor(hoursSel, isTemp);
+  const rawSegs = splitSegments(raw, gapSec);
+  const segWrapped = rawSegs.map(seg => seg.map(x => ({t: x.t, v: x.v, src: x.src})));
+  const segs = smoothSegments(segWrapped, winSec).filter(s2 => s2.length > 0);
+  const disp = segs.reduce((all, seg) => all.concat(seg), []);
+  chartDispCache = disp;
 
-  const vals = valid.map(p => Number(p[valKey]));
-  const rawMin = Math.min(...vals);
-  const rawMax = Math.max(...vals);
-  const avgV = vals.reduce((a, b) => a + b, 0) / vals.length;
-  const vSpan = rawMax - rawMin;
-  const padLo = isTemp ? Math.max(2, vSpan * 0.22) : Math.max(60, vSpan * 0.22);
-  const padHi = isTemp ? Math.max(2, vSpan * 0.16) : Math.max(60, vSpan * 0.16);
-  const yMin = Math.max(0, rawMin - padLo);
-  const yMax = Math.max(yMin + 1, rawMax + padHi);
-
-  const topY = 8;
-  const topH = H - 16;
-  const xForT = t => PAD_L + ((Number(t) - t0) / tSpan) * plotW;
-  const yForV = v => topY + topH - Math.max(0, Math.min(1, (v - yMin) / (yMax - yMin))) * topH;
-
-  // Graticule + Y-axis labels
-  ctx.save();
-  ctx.font = "10px monospace";
-  ctx.textBaseline = "middle";
-  ctx.textAlign = "right";
-  const ticks = [1, 0.66, 0.33, 0];
-  ticks.forEach(frac => {
-    const yy = Math.round(topY + (1 - frac) * topH) + 0.5;
-    ctx.strokeStyle = "rgba(42, 34, 64, 0.72)";
-    ctx.lineWidth = 1;
-    ctx.setLineDash([2, 4]);
-    ctx.beginPath();
-    ctx.moveTo(PAD_L, yy);
-    ctx.lineTo(W - PAD_R, yy);
-    ctx.stroke();
-    ctx.fillStyle = "#6d658a";
-    ctx.fillText(fmtAxisVal(yMin + frac * (yMax - yMin), isTemp), PAD_L - 6, yy);
-  });
-  ctx.setLineDash([]);
-  ctx.restore();
-
-  // Dashed AVG guide
-  const avgY = Math.round(yForV(avgV)) + 0.5;
-  ctx.save();
-  ctx.strokeStyle = "rgba(192, 132, 252, 0.38)";
-  ctx.lineWidth = 1;
-  ctx.setLineDash([4, 4]);
-  ctx.beginPath();
-  ctx.moveTo(PAD_L, avgY);
-  ctx.lineTo(W - PAD_R, avgY);
-  ctx.stroke();
-  ctx.setLineDash([]);
-  ctx.font = "9px monospace";
-  ctx.fillStyle = "rgba(192, 132, 252, 0.78)";
-  ctx.textAlign = "right";
-  ctx.fillText("AVG " + fmtAxisVal(avgV, isTemp), W - PAD_R - 2, Math.max(topY + 9, avgY - 4));
-  ctx.restore();
-
-  const interpAt = targetT => {
-    let lo = 0, hi = valid.length - 1;
-    while (lo + 1 < hi) {
-      const mid = (lo + hi) >> 1;
-      if (Number(valid[mid].t) <= targetT) lo = mid; else hi = mid;
-    }
-    const pA = valid[lo], pB = valid[hi];
-    const tA = Number(pA.t), tB = Number(pB.t);
-    const ratio = tB > tA ? Math.max(0, Math.min(1, (targetT - tA) / (tB - tA))) : 0;
-    const v = Number(pA[valKey]) * (1 - ratio) + Number(pB[valKey]) * ratio;
-    const nearest = ratio >= 0.5 ? pB : pA;
-    return {v, nearest};
-  };
-
-  if (chartStyle === "bars") {
-    const N = Math.max(28, Math.min(64, Math.floor(plotW / 10)));
-    const slotW = plotW / N;
-    const barW = Math.max(3, Math.floor(slotW) - 2);
-    const segH = 3, segGap = 1;
-    let hoverIdx = -1;
-    if (chartHoverX !== null && chartHoverX >= PAD_L && chartHoverX <= W - PAD_R) {
-      hoverIdx = Math.max(0, Math.min(N - 1, Math.floor((chartHoverX - PAD_L) / slotW)));
-    }
-    const buckets = [];
-    for (let i = 0; i < N; i++) {
-      const b0 = t0 + (i / N) * tSpan;
-      const b1 = t0 + ((i + 1) / N) * tSpan;
-      const inBucket = valid.filter(p => Number(p.t) >= b0 && Number(p.t) <= b1);
-      let bVal, refPt;
-      if (inBucket.length) {
-        bVal = inBucket.reduce((s, p) => s + Number(p[valKey]), 0) / inBucket.length;
-        refPt = inBucket[inBucket.length - 1];
-      } else {
-        const res = interpAt((b0 + b1) * 0.5);
-        bVal = res.v;
-        refPt = res.nearest;
-      }
-      buckets.push({bVal, refPt, bx: PAD_L + i * slotW + (slotW - barW) * 0.5});
-    }
-    buckets.forEach((bk, i) => {
-      const topBarY = yForV(bk.bVal);
-      const botBarY = topY + topH;
-      const barH = Math.max(2, botBarY - topBarY);
-      const isHov = i === hoverIdx;
-      if (isHov) {
-        ctx.fillStyle = "rgba(168, 85, 247, 0.12)";
-        ctx.fillRect(PAD_L + i * slotW, topY, slotW, topH);
-      }
-      for (let yy = botBarY - segH; yy >= topBarY; yy -= (segH + segGap)) {
-        const heightRatio = Math.max(0, Math.min(1, (botBarY - yy) / topH));
-        if (isTemp) {
-          ctx.fillStyle = tempStrokeHex(bk.bVal);
-        } else {
-          ctx.fillStyle = heightRatio > 0.66 ? "#c084fc" : (heightRatio > 0.33 ? "#8b5cf6" : "#4c397a");
-        }
-        ctx.globalAlpha = isHov ? 1 : 0.88;
-        ctx.fillRect(Math.round(bk.bx), Math.round(yy), barW, segH);
-      }
-      ctx.globalAlpha = 1;
-      ctx.fillStyle = isTemp ? "#ffffff" : "#e9d5ff";
-      ctx.fillRect(Math.round(bk.bx), Math.round(topBarY), barW, 2);
-    });
-    if (hoverIdx >= 0) {
-      const bk = buckets[hoverIdx];
-      const delta = bk.bVal - avgV;
-      const dStr = (delta >= 0 ? "+" : "") + fmt(delta, isTemp ? 1 : 0);
-      const unit = isTemp ? " °C" : " H/s";
-      $("chartHover").textContent = fmtShortTs(Number(bk.refPt.t)) + " · " + fmt(bk.bVal, isTemp ? 1 : 0) + unit + " (" + dStr + " vs avg)";
-    } else {
-      $("chartHover").textContent = valid.length + " pts · " + N + " bars · hover for sample";
-    }
-    return;
-  }
-
-  // Oscilloscope / Pulse Step trace
-  const isStep = chartStyle === "step";
-  const tracePath = pts => {
-    let prevY = null;
-    pts.forEach((pt, idx) => {
-      const x = pt[0], y = pt[1];
-      if (idx === 0) {
-        ctx.moveTo(x, y);
-      } else {
-        if (isStep && prevY !== null) ctx.lineTo(x, prevY);
-        ctx.lineTo(x, y);
-      }
-      prevY = y;
-    });
-  };
-
-  const hasPoolSplit = !isTemp && valid.some(p => p.pool_hps !== null && p.pool_hps !== undefined && Number(p.pool_hps) > 0 && p.base_hps !== null && p.base_hps !== undefined);
-  if (hasPoolSplit) {
-    const basePts = valid.map(p => [xForT(p.t), yForV(Number(p.base_hps ?? p.hps))]);
-    ctx.save();
-    ctx.beginPath();
-    tracePath(basePts);
-    ctx.strokeStyle = "rgba(99, 102, 241, 0.72)";
-    ctx.lineWidth = 1.25;
-    ctx.stroke();
-    ctx.lineTo(basePts[basePts.length - 1][0], topY + topH);
-    ctx.lineTo(basePts[0][0], topY + topH);
-    ctx.closePath();
-    ctx.fillStyle = "rgba(99, 102, 241, 0.14)";
-    ctx.fill();
-    ctx.restore();
-  }
-
-  const mainStroke = isTemp ? tempStrokeHex(rawMax) : "#c084fc";
-  const grad = ctx.createLinearGradient(0, topY, 0, topY + topH);
+  const t0 = raw[0].t, t1 = raw[raw.length - 1].t;
+  const tSpan = Math.max(1, t1 - t0);
+  const vals = disp.map(p => p.v);
+  let yMin = 0, yMax = niceCeil(Math.max(...vals, 1));
   if (isTemp) {
-    grad.addColorStop(0, "rgba(243, 156, 18, 0.28)");
-    grad.addColorStop(1, "rgba(46, 204, 113, 0.03)");
-  } else {
-    grad.addColorStop(0, "rgba(168, 85, 247, 0.34)");
-    grad.addColorStop(1, "rgba(139, 92, 246, 0.02)");
+    const lo = Math.min(...vals), hi = Math.max(...vals);
+    yMin = Math.floor((lo - 2) / 2) * 2;
+    yMax = Math.max(yMin + 6, Math.ceil((hi + 2) / 2) * 2);
   }
+  const px = t => (t - t0) / tSpan * 1000;
+  const py = v => 320 - Math.max(0, Math.min(1, (v - yMin) / Math.max(1e-9, yMax - yMin))) * 320;
 
-  const mainPts = valid.map(p => [xForT(p.t), yForV(Number(p[valKey]))]);
-  ctx.save();
-  ctx.beginPath();
-  tracePath(mainPts);
-  ctx.shadowColor = isTemp ? mainStroke : "#a855f7";
-  ctx.shadowBlur = 8;
-  ctx.strokeStyle = mainStroke;
-  ctx.lineWidth = 2;
-  ctx.stroke();
-  ctx.shadowBlur = 0;
-  ctx.lineTo(mainPts[mainPts.length - 1][0], topY + topH);
-  ctx.lineTo(mainPts[0][0], topY + topH);
-  ctx.closePath();
-  ctx.fillStyle = grad;
-  ctx.fill();
-  if (isStep) {
-    const stride = Math.max(1, Math.ceil(mainPts.length / 48));
-    ctx.fillStyle = "#e9d5ff";
-    for (let i = 0; i < mainPts.length; i += stride) {
-      ctx.beginPath();
-      ctx.arc(mainPts[i][0], mainPts[i][1], 2, 0, Math.PI * 2);
-      ctx.fill();
+  clearChartLayers();
+  $("chartEmpty").classList.add("hidden");
+
+  const yTicks = [];
+  for (let i = 0; i <= 4; i++) yTicks.push(yMin + (yMax - yMin) * (i / 4));
+  yTicks.forEach(v => {
+    const y = py(v).toFixed(1);
+    $("chartGrid").appendChild(svgNode("line", {x1: 0, x2: 1000, y1: y, y2: y, class: Math.abs(v - yMin) < 1e-6 ? "baseline" : "gridline"}));
+  });
+  yTicks.slice().reverse().forEach(v => {
+    const sp = document.createElement("span");
+    sp.textContent = fmtAxisTick(v, isTemp);
+    $("chartYAxis").appendChild(sp);
+  });
+
+  segs.forEach(seg => {
+    if (seg.length >= 2) {
+      const line = lineD(seg, px, py);
+      const area = line + " L" + px(seg[seg.length - 1].t).toFixed(1) + ",320 L" + px(seg[0].t).toFixed(1) + ",320 Z";
+      $("chartAreas").appendChild(svgNode("path", {d: area, class: "charea" + (isTemp ? " temp" : "")}));
+      $("chartLines").appendChild(svgNode("path", {d: line, class: "chline" + (isTemp ? " temp" : "")}));
+    } else {
+      $("chartLines").appendChild(svgNode("circle", {cx: px(seg[0].t).toFixed(1), cy: py(seg[0].v).toFixed(1), r: 5, class: "chiso"}));
     }
+  });
+
+  const ticks = pickTimeTicks(t0, t1, window.innerWidth < 640 ? 4 : 6);
+  ticks.forEach(tk => {
+    const d = new Date(tk.t * 1000);
+    const p2 = n => String(n).padStart(2, "0");
+    const sp = document.createElement("span");
+    sp.textContent = tk.step < 3600 ? (p2(d.getHours()) + ":" + p2(d.getMinutes())) : (tk.step < 86400 ? (p2(d.getHours()) + ":00") : (MONTHS[d.getMonth()] + " " + d.getDate()));
+    sp.style.left = (px(tk.t) / 10) + "%";
+    $("chartXAxis").appendChild(sp);
+  });
+
+  const winMin = winSec / 60;
+  $("chartNote").textContent = winSec
+    ? ("Averaged over " + (winMin === 60 ? "1 hour" : (winMin >= 120 ? (winMin / 60) + " hours" : winMin + " min")) + " to hide share-to-share noise · hover for raw samples")
+    : (raw.length + " samples · line breaks across collection gaps");
+  $("chartHover").textContent = disp.length + " pts" + (!isTemp && raw.some(p => p.src.pool_hps > 0) ? " · fleet solo + pool" : "") + " · hover graph";
+
+  lastChartModel = {disp, t0, tSpan, px, py, yMin, isTemp, valKey, winSec};
+  updateHoverOverlay();
+}
+
+function updateHoverOverlay() {
+  const m = lastChartModel;
+  if (!m || chartHoverT === null) {
+    ["chartCursor", "chartDot", "chartTip"].forEach(id => $(id).classList.add("hidden"));
+    return;
   }
-  ctx.restore();
+  let best = m.disp[0], bestDist = Infinity;
+  m.disp.forEach(p => {
+    const d = Math.abs(p.t - chartHoverT);
+    if (d < bestDist) { bestDist = d; best = p; }
+  });
+  const leftPct = (m.px(best.t) / 10);
+  const topPct = (m.py(best.v) / 3.2);
+  $("chartTip").style.left = leftPct + "%";
+  $("chartCursor").style.left = leftPct + "%";
+  $("chartDot").style.left = leftPct + "%";
+  $("chartDot").style.top = topPct + "%";
+  const tip = $("chartTip");
+  tip.classList.remove("hidden", "left", "right");
+  tip.classList.add(leftPct > 60 ? "left" : "right");
+  $("chartCursor").classList.remove("hidden");
+  $("chartDot").classList.remove("hidden");
 
-  // Magnetic hover crosshair
-  if (chartHoverX !== null && chartHoverX >= PAD_L && chartHoverX <= W - PAD_R) {
-    let bestPt = valid[0], bestDist = Infinity;
-    valid.forEach(p => {
-      const dist = Math.abs(xForT(p.t) - chartHoverX);
-      if (dist < bestDist) { bestDist = dist; bestPt = p; }
-    });
-    const hx = xForT(bestPt.t);
-    const hv = Number(bestPt[valKey]);
-    const hy = yForV(hv);
-    ctx.save();
-    ctx.strokeStyle = "rgba(192, 132, 252, 0.55)";
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(hx, topY);
-    ctx.lineTo(hx, topY + topH);
-    ctx.stroke();
-    ctx.fillStyle = "#07060c";
-    ctx.strokeStyle = "#e9d5ff";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(hx, hy, 4, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-    ctx.restore();
-
-    const delta = hv - avgV;
-    const dStr = (delta >= 0 ? "+" : "") + fmt(delta, isTemp ? 1 : 0);
-    let info = fmtShortTs(Number(bestPt.t)) + " · " + fmt(hv, isTemp ? 1 : 0) + (isTemp ? " °C" : " H/s");
-    if (!isTemp && bestPt.pool_hps > 0 && bestPt.base_hps !== null && bestPt.base_hps !== undefined) {
-      info += " (" + fmt(bestPt.base_hps, 0) + " solo + " + fmt(bestPt.pool_hps, 0) + " pool)";
-    }
-    info += " [" + dStr + " vs avg]";
-    $("chartHover").textContent = info;
+  $("tipTime").textContent = fmtTipTime(best.t);
+  const unit = m.isTemp ? " °C" : " H/s";
+  const dec = m.isTemp ? 1 : 0;
+  $("tipVal").textContent = fmt(best.v, dec) + unit;
+  const src = best.src || {};
+  if (!m.isTemp && Number(src.pool_hps) > 0 && src.base_hps !== null && src.base_hps !== undefined) {
+    $("tipSub").textContent = "solo " + fmtHps(src.base_hps) + " + pool " + fmtHps(src.pool_hps);
   } else {
-    const suffix = hasPoolSplit ? " · solo+pool stacked · hover for sample" : " · hover for sample";
-    $("chartHover").textContent = valid.length + " pts" + suffix;
+    $("tipSub").textContent = src.rig_id ? String(src.rig_id) : "";
+  }
+  $("tipRaw").textContent = (m.winSec && Number.isFinite(Number(src[m.valKey]))) ? ("raw " + fmt(Number(src[m.valKey]), dec) + unit) : "";
+}
+
+$("chartPlot").addEventListener("pointermove", e => {
+  if (!lastChartModel) return;
+  const rect = $("chartPlot").getBoundingClientRect();
+  if (!rect.width) return;
+  const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+  chartHoverT = lastChartModel.t0 + frac * lastChartModel.tSpan;
+  updateHoverOverlay();
+});
+$("chartPlot").addEventListener("pointerdown", e => {
+  if (!lastChartModel) return;
+  const rect = $("chartPlot").getBoundingClientRect();
+  if (!rect.width) return;
+  const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+  chartHoverT = lastChartModel.t0 + frac * lastChartModel.tSpan;
+  updateHoverOverlay();
+});
+$("chartPlot").addEventListener("pointerleave", () => {
+  chartHoverT = null;
+  updateHoverOverlay();
+});
+window.addEventListener("resize", () => drawChart());
+
+// Live chain motion helpers
+function tickChainMotion() {
+  if (chainLive.lastBlockTs) {
+    const nowS = Date.now() / 1000;
+    const age = Math.max(0, nowS - chainLive.lastBlockTs);
+    if (chainLive.height !== null) {
+      $("chHeight").textContent = Number(chainLive.height).toLocaleString();
+    }
+    const frac = Math.min(1, age / Math.max(1, chainLive.targetSecs));
+    const bar = $("roundBar");
+    bar.classList.toggle("warm", age > chainLive.targetSecs && age <= chainLive.targetSecs * 2);
+    bar.classList.toggle("hot", age > chainLive.targetSecs * 2);
+    bar.firstChild.style.width = (frac * 100).toFixed(1) + "%";
+    $("roundClock").textContent = fmtClockAge(age) + " elapsed";
+  } else {
+    $("roundClock").textContent = "—";
+  }
+  if (chainLive.etaBase !== null) {
+    const rem = chainLive.etaBase - (Date.now() / 1000 - chainLive.etaAt);
+    $("chEta").textContent = "next block expected " + humanEta(rem);
+  } else {
+    $("chEta").textContent = "pool round estimate unavailable";
   }
 }
 
-$("chartCanvas").addEventListener("mousemove", e => {
-  const rect = e.currentTarget.getBoundingClientRect();
-  chartHoverX = e.clientX - rect.left;
-  drawChart();
-});
-$("chartCanvas").addEventListener("mouseleave", () => {
-  chartHoverX = null;
-  drawChart();
-});
-window.addEventListener("resize", () => drawChart());
+function renderBlockRhythm(recentBlocks, targetSecs) {
+  const box = $("blockBars");
+  clearEl(box);
+  if (!Array.isArray(recentBlocks) || recentBlocks.length < 2) {
+    $("rhythmLegend").textContent = "waiting for headers";
+    return;
+  }
+  const hs = recentBlocks.slice().sort((a, b) => Number(a.height) - Number(b.height));
+  const bars = [];
+  for (let i = 1; i < hs.length; i++) {
+    const dt = Number(hs[i].timestamp) - Number(hs[i - 1].timestamp);
+    if (dt >= 0) bars.push({h: Number(hs[i].height), dt});
+  }
+  const lastN = bars.slice(-12);
+  const tgt = Math.max(60, Number(targetSecs) || 300);
+  lastN.forEach(b => {
+    const el = document.createElement("i");
+    const ratio = b.dt / tgt;
+    el.className = ratio < 0.8 ? "fast" : (ratio <= 1.8 ? "norm" : (ratio <= 3.0 ? "slow" : "vslow"));
+    el.style.height = Math.max(14, Math.min(100, ratio * 42)) + "%";
+    el.title = "Block #" + b.h.toLocaleString() + " · interval " + fmtDurShort(b.dt);
+    box.appendChild(el);
+  });
+  const avgIv = lastN.reduce((a, b) => a + b.dt, 0) / Math.max(1, lastN.length);
+  $("rhythmLegend").textContent = "avg " + fmtAge(avgIv);
+}
+
+// Mini block + mempool explorer tab
+function shortHash(h) {
+  const str = String(h || "");
+  return str.length > 16 ? (str.slice(0, 6) + "…" + str.slice(-6)) : (str || "—");
+}
+
+function renderChainExplorer(s, pool, node) {
+  const mpCount = node.mempool !== null && node.mempool !== undefined ? node.mempool : pool.mempool_txs;
+  const mpBytes = node.mempool_bytes !== null && node.mempool_bytes !== undefined ? node.mempool_bytes : pool.mempool_bytes;
+  $("mpCount").textContent = mpCount !== null && mpCount !== undefined ? (Number(mpCount).toLocaleString() + " tx") : "—";
+  $("mpBytes").textContent = fmtBytes(mpBytes);
+  const mfee = pool.mempool_median_fee_per_byte;
+  $("mpFee").textContent = (mfee !== null && mfee !== undefined && Number(mfee) > 0) ? (Number(mfee).toFixed(1) + " gr/B") : "—";
+  const ds = Number(node.dsproof_count || 0);
+  $("mpDsproof").textContent = String(ds);
+  $("mpDsproof").className = ds > 0 ? "text-bad" : "text-ok";
+  $("mpPoolNote").textContent = (pool.mempool_txs !== null && pool.mempool_txs !== undefined)
+    ? ("pool view: " + pool.mempool_txs + " tx · " + fmtBytes(pool.mempool_bytes)) : "";
+
+  // Recent blocks: prefer pool recent blocks (has effort & maturity), fallback to node headers
+  const hRow = $("recentBlocksHeadRow");
+  clearEl(hRow);
+  const bBody = $("recentBlocksBody");
+  clearEl(bBody);
+  const poolBlocks = Array.isArray(s.pool_blocks) ? s.pool_blocks : [];
+  const hdrBlocks = Array.isArray(node.recent_blocks) ? node.recent_blocks : [];
+
+  const addTh = txt => { const th = document.createElement("th"); th.textContent = txt; hRow.appendChild(th); };
+  const addTrCells = cells => {
+    const tr = document.createElement("tr");
+    cells.forEach(c => {
+      const td = document.createElement("td");
+      if (c && typeof c === "object") {
+        if (c.text !== undefined) td.textContent = c.text;
+        if (c.cls) td.className = c.cls;
+        if (c.title) td.title = c.title;
+      } else td.textContent = String(c);
+      tr.appendChild(td);
+    });
+    bBody.appendChild(tr);
+  };
+
+  if (poolBlocks.length) {
+    ["Height", "Status", "Reward", "Effort", "Found", "Hash"].forEach(addTh);
+    poolBlocks.slice(0, 10).forEach(b => {
+      const st = b.status || "—";
+      const stCls = st === "confirmed" ? "pill ok" : (st === "immature" ? "pill warn" : "pill");
+      addTrCells([
+        Number(b.height).toLocaleString(),
+        {text: st, cls: stCls},
+        b.reward_grains !== undefined ? (Number(b.reward_grains) / 1e8).toFixed(2) : "—",
+        b.effort_pct !== undefined ? (Math.round(b.effort_pct) + "%") : "—",
+        b.timestamp ? fmtAge(Date.now() / 1000 - Number(b.timestamp)) + " ago" : "—",
+        {text: shortHash(b.hash), cls: "hashcell", title: b.hash || ""},
+      ]);
+    });
+  } else if (hdrBlocks.length) {
+    ["Height", "Tx", "Interval", "Found", "Hash"].forEach(addTh);
+    const sorted = hdrBlocks.slice().sort((a, b) => Number(b.height) - Number(a.height));
+    sorted.slice(0, 10).forEach((b, idx) => {
+      const prev = sorted[idx + 1];
+      const iv = prev ? (Number(b.timestamp) - Number(prev.timestamp)) : null;
+      addTrCells([
+        Number(b.height).toLocaleString(),
+        b.tx_count !== undefined ? String(b.tx_count) : "—",
+        iv !== null && iv >= 0 ? fmtDurShort(iv) : "—",
+        b.timestamp ? fmtAge(Date.now() / 1000 - Number(b.timestamp)) + " ago" : "—",
+        {text: shortHash(b.hash), cls: "hashcell", title: b.hash || ""},
+      ]);
+    });
+  } else {
+    ["Height", "Status", "Detail"].forEach(addTh);
+    addTrCells(["—", "no headers yet", "Recent block headers arrive with the next collector push (≤60s)."]);
+  }
+
+  const mBody = $("mempoolBody");
+  clearEl(mBody);
+  const txs = Array.isArray(node.mempool_txs) ? node.mempool_txs : [];
+  if (!txs.length) {
+    const tr = document.createElement("tr");
+    const td = makeCell("Mempool is empty — no unconfirmed transactions right now.");
+    td.colSpan = 4;
+    td.className = "dimtxt";
+    tr.appendChild(td);
+    mBody.appendChild(tr);
+  } else {
+    txs.forEach(tx => {
+      const tr = document.createElement("tr");
+      tr.appendChild(makeCell(tx.txid || "—", "hashcell wrapcell"));
+      tr.appendChild(makeCell(tx.fee_per_byte !== undefined ? fmt(tx.fee_per_byte, 1) + " gr/B" : "—"));
+      tr.appendChild(makeCell(tx.fee_grains !== undefined ? fmt(tx.fee_grains, 0) + " gr" : "—"));
+      tr.appendChild(makeCell((tx.inputs !== undefined && tx.outputs !== undefined) ? (tx.inputs + " / " + tx.outputs) : "—"));
+      mBody.appendChild(tr);
+    });
+  }
+}
 
 $("rawlink").addEventListener("click", async () => {
   const endpoint = selectedRig ? ("api/v1/rig/" + encodeURIComponent(selectedRig)) : "api/v1/fleet";
@@ -1206,6 +1440,8 @@ async function openSettingsModal() {
   settingsAddrs = Array.isArray(wo.addresses) ? wo.addresses.slice() : [];
   renderAddrList();
   $("setPoolMiner").checked = Boolean(col.pool_miner_api_enabled);
+  $("setPoolUrl").value = col.pool_api_url || "";
+  $("setPoolUrlRow").classList.toggle("hidden", !(authStatus && authStatus.deploy_target === "local"));
   $("setMaskAddr").checked = Boolean(wo.mask_addresses);
   const isVps = Boolean(authStatus && authStatus.deploy_target === "vps");
   $("cfgNodeSec").classList.toggle("hidden", isVps);
@@ -1257,6 +1493,10 @@ $("setSave").addEventListener("click", async () => {
       rated_tdp_watts: rawWatts === "" ? null : Number(rawWatts),
     };
     const isVps = Boolean(authStatus && authStatus.deploy_target === "vps");
+    if (authStatus && authStatus.deploy_target === "local") {
+      const poolUrl = ($("setPoolUrl").value || "").trim();
+      if (poolUrl) body.pool_api_url = poolUrl;
+    }
     if (!isVps) {
       if ($("setLocalNode").checked) {
         body.rpc_url = ($("setRpcUrl").value || DEFAULT_LOOPBACK_RPC).trim();
@@ -1339,10 +1579,223 @@ $("logsExportBtn").addEventListener("click", async () => {
   URL.revokeObjectURL(url);
 });
 
+const PAGE_MAP = {
+  mining: {tab: "pageTabMining", box: "pageMining", title: "ScrupleOS — XSL Fleet Dashboard", hash: "#/"},
+  wallets: {tab: "pageTabWallets", box: "pageWallets", title: "ScrupleOS — Private Wallets", hash: "#/wallets"},
+  skyline: {tab: "pageTabSkyline", box: "pageSkyline", title: "ScrupleOS — Hashrate Skyline", hash: "#/skyline"},
+  field: {tab: "pageTabField", box: "pageField", title: "ScrupleOS — Field", hash: "#/field"},
+  richlist: {tab: "pageTabRich", box: "pageRich", title: "ScrupleOS — Rich List", hash: "#/richlist"},
+  chain: {tab: "pageTabChain", box: "pageChain", title: "Scruple — Chain Overview", hash: "#/chain"},
+};
+function pageFromHash() {
+  const key = location.hash.replace(/^#\/?/, "");
+  return PAGE_MAP[key] ? key : "mining";
+}
+let lastAppliedPage = null, miningChartDirty = false;
+function applyPage(page, pushHash) {
+  const target = PAGE_MAP[page] || PAGE_MAP.mining;
+  const isSame = (page === lastAppliedPage);
+  lastAppliedPage = page;
+  Object.keys(PAGE_MAP).forEach(k => {
+    const cfg = PAGE_MAP[k];
+    $(cfg.tab).classList.toggle("on", k === page);
+    $(cfg.box).classList.toggle("hidden", k !== page);
+  });
+  document.title = target.title;
+  if (pushHash && location.hash !== target.hash) {
+    // replaceState avoids queuing a duplicate hashchange -> applyPage cycle per click
+    history.pushState(null, "", target.hash);
+  }
+  if (isSame) return;
+  if (page === "mining" && miningChartDirty) {
+    miningChartDirty = false;
+    drawChart();
+  }
+  window.dispatchEvent(new CustomEvent("scruple-page", {detail: {page}}));
+}
+$("pageTabMining").addEventListener("click", () => applyPage("mining", true));
+$("pageTabWallets").addEventListener("click", () => applyPage("wallets", true));
+$("pageTabSkyline").addEventListener("click", () => applyPage("skyline", true));
+$("pageTabField").addEventListener("click", () => applyPage("field", true));
+$("pageTabRich").addEventListener("click", () => applyPage("richlist", true));
+$("pageTabChain").addEventListener("click", () => applyPage("chain", true));
+window.addEventListener("popstate", () => applyPage(pageFromHash(), false));
+window.addEventListener("hashchange", () => applyPage(pageFromHash(), false));
+applyPage(pageFromHash(), false);
+
+let vsHours = "168", vsData = null, vsSeq = 0, vsInflight = false, vsInit = false;
+const vsRows = [];
+
+function initVersusPanel() {
+  if (vsInit) return;
+  vsInit = true;
+  const body = $("vsBody");
+  if (!body) return;
+
+  const fmtVsHrs = s => {
+    const t = Math.max(0, Math.round(Number(s || 0) / 60));
+    if (t < 60) return Math.max(1, t) + "m";
+    const h = Math.floor(t / 60), m = t % 60;
+    if (h >= 24) return Math.floor(h / 24) + "d " + (h % 24) + "h";
+    return m ? h + "h " + m + "m" : h + "h";
+  };
+  const fmtXslN = v => (v === null || v === undefined ? "—" : Number(v).toFixed(4));
+  const fmtRateN = v => (v === null || v === undefined ? "—" : Number(v).toFixed(Number(v) >= 1 ? 3 : 4) + " XSL/day");
+  const fmtDate = ts => {
+    const d = new Date(Number(ts) * 1000);
+    const p = n => String(n).padStart(2, "0");
+    return (d.getMonth() + 1) + "/" + d.getDate() + " " + p(d.getHours()) + ":" + p(d.getMinutes());
+  };
+
+  const specs = [
+    { lbl: "Earned in window", get: d => [
+      { m: fmtXslN(d.solo.earned_xsl) + (d.solo.earned_xsl !== null ? " XSL" : ""), s: d.solo.blocks_found + (d.solo.blocks_found === 1 ? " on-chain block" : " on-chain blocks") },
+      { m: d.pool.earned_xsl !== null ? fmtXslN(d.pool.earned_xsl) + " XSL" : "—", s: "scruple.eu ledger delta" }], w: "higher" },
+    { lbl: "Earning rate (while active)", get: d => [
+      { m: fmtRateN(d.solo.day_rate_active_xsl), s: "" }, { m: fmtRateN(d.pool.day_rate_active_xsl), s: "" }], w: "higherRate" },
+    { lbl: "Yield per GH of work", get: d => [
+      { m: d.solo.xsl_per_gh !== null ? d.solo.xsl_per_gh.toFixed(2) + " XSL/GH" : "—", s: "work-normalized" },
+      { m: d.pool.xsl_per_gh !== null ? d.pool.xsl_per_gh.toFixed(2) + " XSL/GH" : "—", s: "net of pool fee" }], w: "gh" },
+    { lbl: "Work performed (hashes)", get: d => [
+      { m: Number(d.solo.work_gh || 0).toFixed(3) + " GH", s: "" }, { m: Number(d.pool.work_gh || 0).toFixed(3) + " GH", s: "" }], w: null },
+    { lbl: "Avg H/s while active", get: d => [
+      { m: fmt(d.solo.avg_active_hps, 0) + " H/s", s: "" }, { m: fmt(d.pool.avg_active_hps, 0) + " H/s", s: "" }], w: null },
+    { lbl: "Active time in span", get: d => [
+      { m: fmtVsHrs(d.solo.active_secs), s: d.solo.active_share_pct + "% of span" },
+      { m: fmtVsHrs(d.pool.active_secs), s: d.pool.active_share_pct + "% of span" }], w: null },
+    { lbl: "Expected at current diff", get: d => [
+      { m: d.solo.expected_xsl !== null ? "~" + d.solo.expected_xsl.toFixed(3) + " XSL" : "—", s: "from hashes done" },
+      { m: d.pool.expected_xsl !== null ? "~" + d.pool.expected_xsl.toFixed(3) + " XSL" : "—", s: "net of fee" }], w: null },
+    { lbl: "Payout luck (actual/exp)", get: d => [
+      { m: d.solo.luck_pct !== null ? d.solo.luck_pct.toFixed(0) + "%" : "—", s: "high variance" },
+      { m: d.pool.luck_pct !== null ? d.pool.luck_pct.toFixed(0) + "%" : "—", s: "smoothed by shares" }], w: null },
+  ];
+
+  clearEl(body);
+  specs.forEach(sp => {
+    const tr = document.createElement("tr");
+    const tdL = document.createElement("td"); tdL.className = "vs-l"; tdL.textContent = sp.lbl;
+    const tdS = document.createElement("td"); const tdP = document.createElement("td");
+    tr.appendChild(tdL); tr.appendChild(tdS); tr.appendChild(tdP);
+    body.appendChild(tr);
+    vsRows.push({ sp, tdS, tdP });
+  });
+
+  // build 2 bar rows once
+  const bars = $("vsBars");
+  clearEl(bars);
+  const barRows = [];
+  [["Raw XSL earned", "raw"], ["Yield (XSL/GH)", "gh"]].forEach(([label, kind]) => {
+    const row = document.createElement("div"); row.className = "vs-bar-row";
+    const lbl = document.createElement("span"); lbl.textContent = label;
+    row.appendChild(lbl);
+    const tracks = [];
+    for (let k = 0; k < 2; k++) {
+      const trk = document.createElement("div"); trk.className = "vs-btrack";
+      const fill = document.createElement("i"); fill.className = "vs-bfill" + (k === 1 ? " pool" : "");
+      const txt = document.createElement("span"); txt.textContent = k === 0 ? "Solo —" : "Pool —";
+      trk.appendChild(fill); trk.appendChild(txt);
+      row.appendChild(trk);
+      tracks.push({ fill, txt });
+    }
+    bars.appendChild(row);
+    barRows.push({ kind, tracks });
+  });
+
+  const setCell = (td, obj) => {
+    const key = obj.m + "|" + obj.s;
+    if (td._vk === key) return;
+    td._vk = key;
+    clearEl(td);
+    td.appendChild(document.createTextNode(obj.m));
+    if (obj.s) { const sm = document.createElement("small"); sm.textContent = obj.s; td.appendChild(sm); }
+  };
+
+  window._renderVersus = () => {
+    const d = vsData;
+    if (!d || !d.ok || !d.solo || !d.pool) {
+      $("vsHeadline").textContent = (d && d.error) ? ("Comparison unavailable: " + d.error) : "Collecting comparison data…";
+      $("vsNote").textContent = "";
+      return;
+    }
+    $("vsHeadline").textContent = d.verdict.headline || "—";
+    $("vsNote").textContent = d.verdict.note || "";
+    $("vsSpan").textContent = fmtDate(d.span_start) + " → " + fmtDate(d.span_end) + " · covering " + fmtVsHrs(d.span_secs) + " measured";
+    vsRows.forEach(r => {
+      const vals = r.sp.get(d);
+      setCell(r.tdS, vals[0]); setCell(r.tdP, vals[1]);
+      let ws = false, wp = false;
+      if (r.sp.w === "higher") {
+        const a = d.solo.earned_xsl ?? -1, b = d.pool.earned_xsl ?? -1;
+        ws = a > b; wp = b > a;
+      } else if (r.sp.w === "higherRate") {
+        const a = d.solo.day_rate_active_xsl ?? -1, b = d.pool.day_rate_active_xsl ?? -1;
+        ws = a > b; wp = b > a;
+      } else if (r.sp.w === "gh") {
+        const a = d.solo.xsl_per_gh ?? -1, b = d.pool.xsl_per_gh ?? -1;
+        ws = a > b && a >= 0; wp = b > a && b >= 0;
+      }
+      r.tdS.classList.toggle("vs-good", ws);
+      r.tdP.classList.toggle("vs-good", wp);
+    });
+    barRows.forEach(br => {
+      const a = br.kind === "raw" ? (d.solo.earned_xsl || 0) : (d.solo.xsl_per_gh || 0);
+      const b = br.kind === "raw" ? (d.pool.earned_xsl || 0) : (d.pool.xsl_per_gh || 0);
+      const mx = Math.max(a, b, 1e-9);
+      br.tracks[0].fill.style.width = Math.max(0, Math.min(100, (a / mx) * 100)) + "%";
+      br.tracks[1].fill.style.width = Math.max(0, Math.min(100, (b / mx) * 100)) + "%";
+      const unit = br.kind === "raw" ? " XSL" : " XSL/GH";
+      br.tracks[0].txt.textContent = "Solo " + a.toFixed(br.kind === "raw" ? 4 : 2) + unit;
+      br.tracks[1].txt.textContent = "Pool " + b.toFixed(br.kind === "raw" ? 4 : 2) + unit;
+    });
+    const p = d.pool, o = d.other_pool || {};
+    const notes = [
+      "Pool ledger lifetime (scruple.eu): paid " + (p.lifetime_paid_xsl !== null && p.lifetime_paid_xsl !== undefined ? Number(p.lifetime_paid_xsl).toFixed(4) : "—") + " XSL · unpaid " + (p.lifetime_pending_xsl !== null && p.lifetime_pending_xsl !== undefined ? Number(p.lifetime_pending_xsl).toFixed(4) : "—") + " XSL · pool fee " + ((p.fee_bps || 0) / 100) + "%."
+    ];
+    if (o.work_gh && o.work_gh > 0) notes.push("Other pools work measured: " + Number(o.work_gh).toFixed(3) + " GH over " + fmtVsHrs(o.active_secs) + " (pool API returns 0 paid/pending fields, so excluded from pool efficiency).");
+    notes.push("Solo rewards counted from on-chain coinbase outputs paid to tracked wallets (excludes any early solo block paid to an exchange address). Gaps in logging never count as work.");
+    $("vsFootnote").textContent = notes.join(" ");
+  };
+
+  document.querySelectorAll("#vsTabs button").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const nh = btn.getAttribute("data-vh") || "168";
+      if (nh === vsHours) return;
+      vsHours = nh;
+      document.querySelectorAll("#vsTabs button").forEach(x => x.classList.toggle("on", x === btn));
+      $("vsHeadline").textContent = "Computing window…";
+      fetchVersus();
+    });
+  });
+
+  fetchVersus();
+  setInterval(() => {
+    if (!document.hidden && !$("pageMining").classList.contains("hidden")) fetchVersus();
+  }, 60000);
+}
+
+async function fetchVersus() {
+  if (vsInflight) return;
+  vsInflight = true;
+  const seq = ++vsSeq;
+  try {
+    const q = "api/v1/versus?hours=" + encodeURIComponent(vsHours);
+    const r = await fetch(q, {credentials: "same-origin", cache: "no-store"});
+    if (!r.ok || seq !== vsSeq) return;
+    const j = await r.json();
+    if (seq !== vsSeq) return;
+    vsData = j;
+    if (window._renderVersus) window._renderVersus();
+  } catch (_) {} finally {
+    vsInflight = false;
+  }
+}
+
 async function boot() {
   try {
     const res = await fetch("api/v1/auth/status", {credentials: "same-origin"});
     authStatus = await res.json();
+    updateKeyChip(authStatus);
     const tgt = authStatus.deploy_target || "local";
     $("footInfo").textContent = authStatus.auth_required
       ? ("Nostr auth · " + tgt + " · watch-only")
@@ -1352,6 +1805,7 @@ async function boot() {
       $("gate").classList.add("hidden");
       $("logoutBtn").classList.toggle("hidden", !authStatus.auth_required);
       startPolling();
+  initVersusPanel();
     } else {
       $("gate").classList.remove("hidden");
       if (!window.nostr && !authStatus.nip46_enabled) {

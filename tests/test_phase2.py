@@ -42,10 +42,17 @@ def _http_req(
 
 
 def test_ingest_and_metrics_config_fail_closed(tmp_path: Path) -> None:
+    # local/docker: zero-token boot is allowed (ingest stays closed; routes return 404)
+    cfg_zero = load_config(
+        env={},
+        overrides={"ingest_enabled": True, "log_dir": tmp_path},
+    )
+    assert cfg_zero.ingest_enabled is True and cfg_zero.ingest_rig_tokens == {}
+    # vps: zero-token ingest is fail-fast
     with pytest.raises(ConfigError, match="ingest.rig_tokens"):
         load_config(
             env={},
-            overrides={"ingest_enabled": True, "log_dir": tmp_path},
+            overrides={"ingest_enabled": True, "deploy_target": "vps", "log_dir": tmp_path},
         )
 
     with pytest.raises(ConfigError, match="at least 32 characters"):
@@ -76,6 +83,7 @@ def test_auth_rate_limiting_and_proxy_header_isolation(tmp_path: Path) -> None:
             "bind": "127.0.0.1",
             "port": 0,
             "allowed_npubs": allowed_pub,
+            "expected_url": "http://127.0.0.1/api/v1/auth/login",
             "auth_rate_limit_per_min": 2,
             "trust_proxy_headers": False,
             "log_dir": tmp_path,
@@ -103,6 +111,7 @@ def test_auth_rate_limiting_and_proxy_header_isolation(tmp_path: Path) -> None:
             "bind": "127.0.0.1",
             "port": 0,
             "allowed_npubs": allowed_pub,
+            "expected_url": "http://127.0.0.1/api/v1/auth/login",
             "auth_rate_limit_per_min": 1,
             "trust_proxy_headers": True,
             "log_dir": tmp_path,
@@ -242,11 +251,13 @@ def test_prometheus_metrics_local_and_nostr_auth(tmp_path: Path) -> None:
             "bind": "127.0.0.1",
             "port": 0,
             "allowed_npubs": allowed_pub,
+            "expected_url": "http://127.0.0.1/api/v1/auth/login",
             "metrics_scrape_token": SCRAPE_TOKEN,
             "log_dir": log_dir,
         },
     )
     srv_s = create_server(cfg_srv)
+    cfg_srv.expected_url = f"http://127.0.0.1:{srv_s.server_address[1]}/api/v1/auth/login"
     t_s = threading.Thread(target=srv_s.serve_forever, daemon=True)
     t_s.start()
     try:

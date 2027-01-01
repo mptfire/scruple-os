@@ -13,3 +13,4 @@ scruple-os.toml
 .env
 secret
 session.key
+node_modules/

@@ -1,14 +1,15 @@
 [build-system]
-requires = ["setuptools>=68.0"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "scruple-os"
-version = "0.1.0"
-description = "AxeOS-style read-only CPU mining dashboard for Scruple (XSL) with hardened Nostr NIP-98 authentication"
+version = "1.0.0"
+description = "Watch-only Scruple (XSL) mining dashboard with hardened Nostr NIP-98 authentication"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md", "licenses/*.txt"]
 dependencies = []
 
 [project.optional-dependencies]

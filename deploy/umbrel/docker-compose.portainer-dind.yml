@@ -1,0 +1,107 @@
+# ScrupleOS — Umbrel Portainer (DinD) stack
+# =========================================
+# For the Umbrel's *Portainer app* (endpoint 1 = Docker-in-Docker).
+# NOT the Umbrel App Store kit (see ./docker-compose.yml + umbrel-app.yml).
+#
+# Why this file differs from ./docker-compose.yml:
+#   - Portainer's DinD has NO app_proxy and NO ${APP_DATA_DIR} / host bind
+#     mounts (bind-mounted data is LOST when the Portainer app restarts/updates)
+#     -> this stack uses a NAMED volume (scruple-os-data) + a direct port publish.
+#   - The app-store manifest (umbrel-app.yml) is ignored here.
+#
+# Before creating the stack:
+#  1) Build the image for the Umbrel's architecture (x86_64 -> linux/amd64) and
+#     load it into the Portainer DinD docker. Authenticate with the Portainer API
+#     key (`X-API-Key` header, NOT username/password), and check the load output
+#     for an {"error":...} payload — HTTP 200 can still carry an error:
+#       docker buildx build --platform linux/amd64 -t scruple-os:1.0.0 --load .
+#       docker save scruple-os:1.0.0 | gzip | curl -fsS \
+#         -H "X-API-Key: $PORTAINER_API_KEY" \
+#         -H "Content-Type: application/x-tar" --data-binary @- \
+#         "http://192.168.x.x:9000/api/endpoints/1/docker/images/load" \
+#         > /tmp/imgload.out
+#       jq -se 'length > 0 and all(.error == null) and any(.stream? | strings | contains("Loaded image"))' \
+#         /tmp/imgload.out >/dev/null || { echo "IMAGE LOAD FAILED:"; cat /tmp/imgload.out; exit 1; }
+#  2) Probe the target port — Umbrel's native host apps are NOT in Portainer and
+#     the DinD shares host networking, so a conflict is invisible otherwise:
+#       nc -zv -w2 192.168.x.x 8787      # expect: Connection refused
+#  3) Provide the stack environment (Portainer: Stacks -> Environment variables):
+#       SCRUPLE_OS_ALLOWED_NPUBS       = npub1...           (owner npub, NIP-98 allowlist)
+#       SCRUPLE_OS_EXPECTED_URL        = http://192.168.x.x:8787/api/v1/auth/login
+#       SCRUPLE_OS_INGEST_RIG_TOKENS   = <rig-id>:<64-hex token>   (scruple-os gen-token)
+#       SCRUPLE_OS_WATCH_ONLY_ADDRESSES = xsl1:...,xsl1:...  (optional, comma-separated)
+#     LAN-only (no login): also set SCRUPLE_OS_MODE=local, SCRUPLE_OS_AUTH_MODE=none,
+#     SCRUPLE_OS_UNSAFE_LAN_NO_AUTH=true in the stack Env (defaults stay secure: server/nostr).
+#     EXPECTED_URL must match the URL you open in the browser: opening the
+#     dashboard via a different hostname (e.g. umbrel.local vs the raw LAN IP)
+#     fails NIP-98 URL verification.
+#
+# After deploy: container State == running; logs clean; then:
+#   curl -s http://192.168.x.x:8787/api/v1/auth/status
+
+services:
+  scruple-os:
+    # Public users can pull straight from ghcr (leave SCRUPLE_OS_IMAGE unset).
+    # Offline/private installs can override with SCRUPLE_OS_IMAGE=scruple-os:1.0.0 in the stack Env.
+    image: "${SCRUPLE_OS_IMAGE:-ghcr.io/mptfire/scruple-os:1.0.0}"
+    container_name: scruple-os
+    restart: unless-stopped
+    user: "1000:1000"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    pids_limit: 128
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    ports:
+      - "8787:8787"
+    volumes:
+      - scruple-os-data:/data
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      HOME: "/tmp"
+      SCRUPLE_OS_MODE: "${SCRUPLE_OS_MODE:-server}"
+      SCRUPLE_OS_DEPLOY_TARGET: "umbrel"
+      SCRUPLE_OS_BIND: "0.0.0.0"
+      SCRUPLE_OS_PORT: "8787"
+      SCRUPLE_OS_BASE_PATH: "/"
+      SCRUPLE_OS_BEHIND_TLS: "false"
+      SCRUPLE_OS_LOG_DIR: "/data/logs"
+      SCRUPLE_OS_AUTH_MODE: "${SCRUPLE_OS_AUTH_MODE:-nostr}"
+      SCRUPLE_OS_UNSAFE_LAN_NO_AUTH: "${SCRUPLE_OS_UNSAFE_LAN_NO_AUTH:-false}"
+      SCRUPLE_OS_ALLOWED_NPUBS: "${SCRUPLE_OS_ALLOWED_NPUBS:-}"
+      SCRUPLE_OS_EXPECTED_URL: "${SCRUPLE_OS_EXPECTED_URL:-}"
+      SCRUPLE_OS_NIP46_ENABLED: "true"
+      SCRUPLE_OS_INGEST_ENABLED: "true"
+      SCRUPLE_OS_INGEST_RIG_TOKENS: "${SCRUPLE_OS_INGEST_RIG_TOKENS:-}"
+      SCRUPLE_OS_INGEST_TOKENS_FILE: "${SCRUPLE_OS_INGEST_TOKENS_FILE:-/data/ingest-tokens.toml}"
+      SCRUPLE_OS_WATCH_ONLY_ENABLED: "true"
+      SCRUPLE_OS_WATCH_ONLY_ADDRESSES: "${SCRUPLE_OS_WATCH_ONLY_ADDRESSES:-}"
+      SCRUPLE_OS_WATCH_ONLY_MASK: "${SCRUPLE_OS_WATCH_ONLY_MASK:-false}"
+      SCRUPLE_OS_WATCH_ONLY_LABELS: "${SCRUPLE_OS_WATCH_ONLY_LABELS:-}"
+      SCRUPLE_OS_RICHLIST_EXTRA_ADDRESSES: "${SCRUPLE_OS_RICHLIST_EXTRA_ADDRESSES:-}"
+      SCRUPLE_OS_RICHLIST_LABELS: "${SCRUPLE_OS_RICHLIST_LABELS:-}"
+      SCRUPLE_OS_PRIVATE_WALLETS_ENABLED: "${SCRUPLE_OS_PRIVATE_WALLETS_ENABLED:-false}"
+      SCRUPLE_OS_PRIVATE_PAGE_TOKEN_HASH: "${SCRUPLE_OS_PRIVATE_PAGE_TOKEN_HASH:-}"
+      SCRUPLE_OS_POOL_API_URL: "${SCRUPLE_OS_POOL_API_URL:-}"
+      SCRUPLE_OS_CHAIN_BOARD_URL: "${SCRUPLE_OS_CHAIN_BOARD_URL:-}"
+      SCRUPLE_OS_RICHLIST_URL: "${SCRUPLE_OS_RICHLIST_URL:-}"
+      SCRUPLE_OS_VPS_UNMASK_ADDRESSES: "${SCRUPLE_OS_VPS_UNMASK_ADDRESSES:-false}"
+      SCRUPLE_OS_METRICS_ENABLED: "false"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/api/v1/auth/status', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  scruple-os-data:

@@ -4,14 +4,70 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import math
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from . import logcrypt
 from .collector import validate_rig_id
 from .crypto import is_valid_scruple_address, mask_address, schnorr_backend
+
+
+def prune_old_logs(log_dir: Path, retention_days: int = 30, now: float | None = None) -> int:
+    """Delete daily JSONL files older than retention_days (by filename date). 0 disables."""
+    if retention_days is None or int(retention_days) <= 0:
+        return 0
+    current = time.time() if now is None else now
+    cutoff_date = datetime.fromtimestamp(current, tz=timezone.utc).date() - timedelta(days=int(retention_days))
+    removed = 0
+    for path in _iter_log_files(log_dir):
+        fdate = _log_file_date(path)
+        if fdate is None or fdate >= cutoff_date:
+            continue
+        try:
+            path.unlink()
+            removed += 1
+        except OSError:
+            pass
+    return removed
+
+
+def _log_file_date(path: Path) -> "date | None":
+    """Parse the YYYYMMDD date from a `<rig>-YYYYMMDD.jsonl` log filename."""
+    try:
+        part = path.stem.rsplit("-", 1)[1]
+        return datetime.strptime(part, "%Y%m%d").date()
+    except Exception:
+        return None
+
+
+def _tail_last_record(path: Path, max_bytes: int = 262144) -> dict[str, Any] | None:
+    """Read the newest complete JSON record from the tail of a log file
+    (append-only files: the last line is the latest record)."""
+    try:
+        with path.open("rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            fh.seek(max(0, size - max_bytes))
+            data = fh.read()
+    except OSError:
+        return None
+    key = logcrypt.load_key(path.parent)
+    for raw in reversed(data.splitlines()):
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            text = logcrypt.decrypt_line(line.decode("utf-8", "replace"), key)
+            rec = json.loads(text)
+        except Exception:
+            continue
+        if isinstance(rec, dict) and "collected_at" in rec:
+            return rec
+    return None
 
 
 def _iter_log_files(log_dir: Path) -> list[Path]:
@@ -130,6 +186,8 @@ def scrub_record_for_vps(
         wo = out.get("watch_only")
         if isinstance(wo, dict):
             wo["masked"] = True
+            wo.pop("per_address", None)
+            wo.pop("coinbase_utxos", None)
             addrs = wo.get("addresses")
             if isinstance(addrs, list):
                 masked_list = [
@@ -190,9 +248,14 @@ def _daily_usage_by_rig(
     """Compute today's active mining hours and electricity usage (kWh) per rig."""
     current_ts = time.time() if now is None else now
     day_prefix = datetime.fromtimestamp(current_ts, tz=timezone.utc).strftime("%Y-%m-%d")
+    key = logcrypt.load_key(log_dir)
     series: dict[str, list[tuple[float, bool, float | None]]] = {}
 
+    today_utc = datetime.fromtimestamp(current_ts, tz=timezone.utc).date()
     for path in _iter_log_files(log_dir):
+        fdate = _log_file_date(path)
+        if fdate is not None and fdate != today_utc:
+            continue
         try:
             with path.open("r", encoding="utf-8") as fh:
                 for line in fh:
@@ -200,7 +263,7 @@ def _daily_usage_by_rig(
                     if not stripped:
                         continue
                     try:
-                        rec = json.loads(stripped)
+                        rec = json.loads(logcrypt.decrypt_line(stripped, key))
                         ca = str(rec.get("collected_at") or "")
                         if not ca.startswith(day_prefix):
                             continue
@@ -260,7 +323,12 @@ def _worker_history_stats(
     best_pm: dict[str, Any] | None = None
     best_pm_ts: float | None = None
 
+    cutoff_date = datetime.fromtimestamp(cutoff, tz=timezone.utc).date()
+    key = logcrypt.load_key(log_dir)
     for path in _iter_log_files(log_dir):
+        fdate = _log_file_date(path)
+        if fdate is not None and fdate < cutoff_date:
+            continue
         try:
             with path.open("r", encoding="utf-8") as fh:
                 for line in fh:
@@ -268,7 +336,7 @@ def _worker_history_stats(
                     if not stripped:
                         continue
                     try:
-                        rec = json.loads(stripped)
+                        rec = json.loads(logcrypt.decrypt_line(stripped, key))
                         ca = str(rec.get("collected_at") or "")
                         ts = _parse_ts(ca)
                     except Exception:
@@ -326,25 +394,17 @@ def _latest_by_rig(
     current_ts = time.time() if now is None else now
     latest: dict[str, tuple[float, dict[str, Any]]] = {}
     for path in _iter_log_files(log_dir):
-        try:
-            with path.open("r", encoding="utf-8") as fh:
-                for line in fh:
-                    stripped = line.strip()
-                    if not stripped:
-                        continue
-                    try:
-                        rec = json.loads(stripped)
-                        if not isinstance(rec, dict) or "collected_at" not in rec:
-                            continue
-                        ts = _parse_ts(str(rec["collected_at"]))
-                    except Exception:
-                        continue
-                    rid = _record_rig_id(rec)
-                    prev = latest.get(rid)
-                    if prev is None or ts >= prev[0]:
-                        latest[rid] = (ts, rec)
-        except OSError:
+        rec = _tail_last_record(path)
+        if rec is None:
             continue
+        try:
+            ts = _parse_ts(str(rec["collected_at"]))
+        except Exception:
+            continue
+        rid = _record_rig_id(rec)
+        prev = latest.get(rid)
+        if prev is None or ts >= prev[0]:
+            latest[rid] = (ts, rec)
 
     usage_map = _daily_usage_by_rig(log_dir, now=current_ts)
     out: dict[str, dict[str, Any]] = {}
@@ -401,6 +461,46 @@ def rig_latest(
         mask_addresses=mask_addresses,
     )
     return by_rig.get(clean_id)
+
+
+_WORKER_STATUS_RANK = {"active": 4, "api-stale": 3, "idle": 2, "stale": 1, "offline": 0}
+
+
+def _worker_status_rank(w: dict[str, Any]) -> tuple:
+    st = str(w.get("status") or ("active" if w.get("active") else "offline")).strip().lower()
+    return (
+        _WORKER_STATUS_RANK.get(st, 0),
+        1 if w.get("active") else 0,
+        str(w.get("last_seen") or ""),
+        float(w.get("hashrate_hps") or 0.0),
+    )
+
+
+def _dedupe_workers(workers: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Collapse duplicate worker rows with the same worker_id (case-insensitive).
+
+    A worker that moves pool can leave an 'offline' ghost under the old pool rig
+    (pool_miner offline list) while the same worker_id is active under the new pool;
+    or a reconnect can leave an offline row beside an active one in the same record.
+    Keep the most-alive row (status rank, active flag, last_seen, hashrate)."""
+    order: list[tuple[str | None, dict[str, Any] | None]] = []
+    best: dict[str, dict[str, Any]] = {}
+    for w in workers:
+        if not isinstance(w, dict):
+            continue
+        key = str(w.get("worker_id") or "").strip().lower()
+        if not key:
+            order.append((None, w))
+            continue
+        if key not in best:
+            best[key] = w
+            order.append((key, None))
+        elif _worker_status_rank(w) > _worker_status_rank(best[key]):
+            best[key] = w
+    out: list[dict[str, Any]] = []
+    for key, w in order:
+        out.append(w if key is None else best[key])
+    return out
 
 
 def fleet_snapshot(
@@ -579,10 +679,14 @@ def fleet_snapshot(
 
     if pool_miner_best.get("ok"):
         pm_rig = f"pool/{pool_miner_best.get('pool_name') or 'scruple-pool'}"
+        current_pool_ids_lower = {str(x).strip().lower() for x in current_pool_ids if x}
         for ow in pool_miner_best.get("offline_workers") or []:
             ow_id = str(ow.get("worker_name") or "").strip()
             key = (pm_rig, ow_id)
             if not ow_id or key in current_keys or key in seen_offline_keys:
+                continue
+            # same worker_id active on another pool / record -> not an offline ghost
+            if ow_id.lower() in current_pool_ids_lower:
                 continue
             seen_offline_keys.add(key)
             ls_secs = ow.get("last_seen_secs")
@@ -619,6 +723,8 @@ def fleet_snapshot(
                     "last_seen_secs": ls_secs,
                 }
             )
+
+    workers = _dedupe_workers(workers)
 
     return {
         "ok": True,
@@ -724,9 +830,20 @@ def load_history(
     clean_rig = validate_rig_id(rig_id) if rig_id else None
     current_ts = time.time() if now is None else now
     cutoff = current_ts - hours * 3600.0
-    points: list[dict[str, Any]] = []
+    # fixed time-bucket downsampling: uniform resolution across windows, memory <= ~max_points buckets
+    window_secs = max(60.0, hours * 3600.0)
+    bucket_sec = max(60.0, window_secs / max(1, max_points))
+    buckets: dict[tuple[str, int], dict[str, Any]] = {}
+    peak_hps_raw: float | None = None
+    min_hps_raw: float | None = None
+    key = logcrypt.load_key(log_dir)
+    # only read daily files that overlap the requested window (by filename date)
+    cutoff_date = datetime.fromtimestamp(cutoff, tz=timezone.utc).date()
 
     for path in _iter_log_files(log_dir):
+        fdate = _log_file_date(path)
+        if fdate is not None and fdate < cutoff_date:
+            continue
         try:
             with path.open("r", encoding="utf-8") as fh:
                 for line in fh:
@@ -734,7 +851,7 @@ def load_history(
                     if not stripped:
                         continue
                     try:
-                        rec = json.loads(stripped)
+                        rec = json.loads(logcrypt.decrypt_line(stripped, key))
                         t = _parse_ts(str(rec["collected_at"]))
                     except Exception:
                         continue
@@ -770,19 +887,47 @@ def load_history(
                             ):
                                 pool_add = float(pm["total_hashrate_hps"])
                                 hps_val = round(float(base_hps or 0.0) + pool_add, 2)
-                    points.append(
-                        {
-                            "t": t,
-                            "rig_id": rid,
-                            "hps": hps_val,
-                            "base_hps": round(float(base_hps), 2) if base_hps is not None else None,
-                            "pool_hps": round(pool_add, 2),
-                            "tctl": hh.get("temp_c", hh.get("tctl_c")),
+                    if hps_val is not None:
+                        hv = float(hps_val)
+                        if peak_hps_raw is None or hv > peak_hps_raw:
+                            peak_hps_raw = hv
+                        if min_hps_raw is None or hv < min_hps_raw:
+                            min_hps_raw = hv
+                    tctl_val = hh.get("temp_c", hh.get("tctl_c"))
+                    bk = (rid, int(t // bucket_sec))
+                    agg = buckets.get(bk)
+                    if agg is None:
+                        agg = buckets[bk] = {
+                            "t": t, "rig_id": rid,
+                            "hps_s": 0.0, "hps_n": 0,
+                            "base_s": 0.0, "base_n": 0,
+                            "pool_s": 0.0, "pool_n": 0,
+                            "tctl_s": 0.0, "tctl_n": 0,
                         }
-                    )
+                    if t > agg["t"]:
+                        agg["t"] = t
+                    if hps_val is not None:
+                        agg["hps_s"] += float(hps_val); agg["hps_n"] += 1
+                    if base_hps is not None:
+                        agg["base_s"] += float(base_hps); agg["base_n"] += 1
+                    agg["pool_s"] += float(pool_add); agg["pool_n"] += 1
+                    if tctl_val is not None:
+                        agg["tctl_s"] += float(tctl_val); agg["tctl_n"] += 1
         except OSError:
             continue
 
+    points: list[dict[str, Any]] = []
+    for agg in buckets.values():
+        points.append(
+            {
+                "t": agg["t"],
+                "rig_id": agg["rig_id"],
+                "hps": round(agg["hps_s"] / agg["hps_n"], 2) if agg["hps_n"] else None,
+                "base_hps": round(agg["base_s"] / agg["base_n"], 2) if agg["base_n"] else None,
+                "pool_hps": round(agg["pool_s"] / agg["pool_n"], 2) if agg["pool_n"] else 0.0,
+                "tctl": round(agg["tctl_s"] / agg["tctl_n"], 1) if agg["tctl_n"] else None,
+            }
+        )
     points.sort(key=lambda p: p["t"])
     if len(points) > max_points:
         points = points[-max_points:]
@@ -792,8 +937,8 @@ def load_history(
     summary = {
         "count": len(points),
         "avg_hps": round(sum(hps_vals) / len(hps_vals), 2) if hps_vals else None,
-        "peak_hps": round(max(hps_vals), 2) if hps_vals else None,
-        "min_hps": round(min(hps_vals), 2) if hps_vals else None,
+        "peak_hps": round(peak_hps_raw, 2) if peak_hps_raw is not None else (round(max(hps_vals), 2) if hps_vals else None),
+        "min_hps": round(min_hps_raw, 2) if min_hps_raw is not None else (round(min(hps_vals), 2) if hps_vals else None),
         "avg_temp": round(sum(temp_vals) / len(temp_vals), 1) if temp_vals else None,
         "peak_temp": round(max(temp_vals), 1) if temp_vals else None,
         "min_temp": round(min(temp_vals), 1) if temp_vals else None,

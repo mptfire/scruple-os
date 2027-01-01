@@ -1,7 +1,7 @@
 {
   "name": "ScrupleOS",
   "short_name": "ScrupleOS",
-  "description": "Read-only AxeOS-style CPU mining dashboard for Scruple (XSL)",
+  "description": "Watch-only Scruple (XSL) mining fleet, chain and wallet telemetry dashboard",
   "start_url": ".",
   "display": "standalone",
   "background_color": "#0c0e11",

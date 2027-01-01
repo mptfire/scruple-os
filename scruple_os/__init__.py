@@ -1,3 +1,3 @@
-"""ScrupleOS — AxeOS-style CPU mining dashboard for Scruple (XSL)."""
+"""ScrupleOS — watch-only Scruple (XSL) mining dashboard."""
 
-__version__ = "0.1.0"
+__version__ = "1.0.0"

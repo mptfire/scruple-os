@@ -1,3 +1,21 @@
+# Multi-stage build: wheels are built in the builder stage; the runtime image ships only
+# the Python runtime + installed wheels (no compiler toolchain).
+FROM python:3.12-slim AS builder
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential pkg-config libsecp256k1-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /build
+COPY pyproject.toml README.md LICENSE THIRD_PARTY_NOTICES.md CHANGELOG.md ./
+COPY licenses ./licenses
+COPY scruple_os ./scruple_os
+
+RUN pip wheel --no-cache-dir --wheel-dir /wheels ".[server]"
+
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -6,20 +24,15 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     SCRUPLE_OS_BIND=0.0.0.0 \
     SCRUPLE_OS_PORT=8787
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential pkg-config libsecp256k1-dev \
-    && rm -rf /var/lib/apt/lists/*
-
-WORKDIR /app
-COPY pyproject.toml README.md LICENSE ./
-COPY scruple_os/ ./scruple_os/
-
-RUN pip install --no-cache-dir ".[server]" \
-    && useradd -u 1000 -m -s /usr/sbin/nologin scruple \
+RUN useradd -u 1000 -m -s /usr/sbin/nologin scruple \
     && mkdir -p /data/logs \
-    && chown -R scruple:scruple /app /data
+    && chown -R 1000:1000 /data
 
-USER scruple
+COPY --from=builder /wheels /wheels
+RUN pip install --no-cache-dir --no-index --find-links /wheels "scruple-os[server]" \
+    && rm -rf /wheels
+
+USER 1000:1000
 VOLUME ["/data"]
 EXPOSE 8787
 

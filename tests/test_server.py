@@ -141,7 +141,8 @@ def _http_req(
 def log_dir(tmp_path: Path) -> Path:
     d = tmp_path / "logs"
     d.mkdir()
-    p = d / "xsl-20261214.jsonl"
+    day = time.strftime("%Y%m%d", time.gmtime())
+    p = d / f"xsl-{day}.jsonl"
     lines = [json.dumps(_sample_record(-120)), json.dumps(_sample_record(-10))]
     p.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return d

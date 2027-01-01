@@ -88,6 +88,9 @@ POOL_SCALAR_FIELDS = (
     "randomx_epoch",
     "randomx_blocks_until_rotation",
     "randomx_epoch_progress_pct",
+    "mempool_txs",
+    "mempool_bytes",
+    "mempool_median_fee_per_byte",
 )
 
 
@@ -107,12 +110,14 @@ class CollectorTarget:
     external_apis: bool = False
     pool_api_url: str = "https://scruple.eu/api/v1/stats"
     pool_miner_api_enabled: bool = False
+    extra_pool_urls: list[str] = field(default_factory=list)
     faucet_api_url: str = ""
     rate_url: str = ""
     rate_json_key: str = "last_sats"
     miner_units: list[str] = field(default_factory=lambda: list(DEFAULT_MINER_UNITS))
     watch_only_addresses: list[str] = field(default_factory=list)
     mask_addresses: bool = True
+    richlist_addresses: list[str] = field(default_factory=list)
     log_dir: Path = field(default_factory=lambda: Path("./logs"))
     timeout: int = 15
 
@@ -513,6 +518,22 @@ def cherry_pick_pool_stats(raw: dict[str, Any] | None) -> dict[str, Any]:
     return out
 
 
+def pool_blocks_api_url(pool_api_url: str) -> str | None:
+    """Derive `/api/v1/blocks` URL from a pool `/stats` endpoint."""
+    clean_url = (pool_api_url or "").strip()
+    if not clean_url:
+        return None
+    parsed = urlparse(clean_url)
+    if parsed.scheme not in ("https", "http") or not parsed.netloc:
+        return None
+    path = parsed.path.rstrip("/")
+    if path.endswith("/stats"):
+        new_path = path[: -len("/stats")] + "/blocks"
+    else:
+        new_path = "/api/v1/blocks"
+    return f"{parsed.scheme}://{parsed.netloc}{new_path}"
+
+
 def pool_miner_api_url(pool_api_url: str, address: str) -> str | None:
     """Derive `/api/v1/miner/<addr>` URL from a pool `/stats` endpoint."""
     clean_url = (pool_api_url or "").strip()
@@ -529,6 +550,34 @@ def pool_miner_api_url(pool_api_url: str, address: str) -> str | None:
     else:
         new_path = f"/api/v1/miner/{encoded}"
     return f"{parsed.scheme}://{parsed.netloc}{new_path}"
+
+
+def fetch_pool_miner_merged(
+    pool_api_url: str, addresses: list[str], timeout: int
+) -> dict[str, Any] | None:
+    """Fetch `/miner/<addr>` for every watch address and merge into one
+    schema-shaped record so `_pool_api_workers` sees all pool workers."""
+    if not (pool_api_url or "").strip() or not addresses:
+        return None
+    merged: dict[str, Any] = {
+        "found": True,
+        "pool_name": "scruple.eu",
+        "active_workers": [],
+        "worker_totals": [],
+        "account": {"pending_grains": 0, "paid_grains": 0, "blocks_found": 0},
+    }
+    for addr in addresses:
+        url = pool_miner_api_url(pool_api_url, addr)
+        raw = fetch_json(url, timeout=timeout) if url else None
+        if not isinstance(raw, dict) or not raw.get("found"):
+            continue
+        merged["active_workers"].extend(raw.get("active_workers") or [])
+        merged["worker_totals"].extend(raw.get("worker_totals") or [])
+        acct = raw.get("account") or {}
+        merged["account"]["pending_grains"] += acct.get("pending_grains") or 0
+        merged["account"]["paid_grains"] += acct.get("paid_grains") or 0
+        merged["account"]["blocks_found"] += acct.get("blocks_found") or 0
+    return merged
 
 
 def cherry_pick_pool_miner(
@@ -634,7 +683,7 @@ def cherry_pick_pool_miner(
     }
 
 
-def fetch_json(url: str, timeout: int = 10, retries: int = 1) -> dict[str, Any] | None:
+def _fetch_json_any(url: str, timeout: int, retries: int) -> Any:
     if not url or not (url.startswith("https://") or url.startswith("http://")):
         return None
     attempts = max(1, 1 + int(retries))
@@ -644,8 +693,7 @@ def fetch_json(url: str, timeout: int = 10, retries: int = 1) -> dict[str, Any] 
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 if 200 <= resp.status < 300:
                     raw_bytes = _read_bounded_http_body(resp, MAX_POOL_RESPONSE_BYTES)
-                    data = json.loads(raw_bytes.decode("utf-8"))
-                    return data if isinstance(data, dict) else None
+                    return json.loads(raw_bytes.decode("utf-8"))
                 return None
         except urllib.error.HTTPError as exc:
             if exc.code not in (429, 500, 502, 503, 504):
@@ -655,6 +703,45 @@ def fetch_json(url: str, timeout: int = 10, retries: int = 1) -> dict[str, Any] 
         if idx + 1 < attempts:
             time.sleep(0.75)
     return None
+
+
+def fetch_json(url: str, timeout: int = 10, retries: int = 1) -> dict[str, Any] | None:
+    data = _fetch_json_any(url, timeout, retries)
+    return data if isinstance(data, dict) else None
+
+
+def fetch_pool_blocks(pool_api_url: str, timeout: int = 10, limit: int = 12) -> list[dict[str, Any]]:
+    """Fetch a compact recent-blocks list from a scruple-pool-v1 pool (best-effort)."""
+    url = pool_blocks_api_url(pool_api_url)
+    if not url:
+        return []
+    try:
+        data = _fetch_json_any(url, timeout, 0)
+    except Exception:
+        return []
+    if not isinstance(data, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for b in data[:limit]:
+        if not isinstance(b, dict) or b.get("height") is None:
+            continue
+        try:
+            height = int(b["height"])
+        except (TypeError, ValueError):
+            continue
+        row: dict[str, Any] = {"height": height}
+        hval = b.get("hash_hex") or b.get("hash")
+        if isinstance(hval, str) and hval:
+            row["hash"] = hval[:80]
+        for k in ("reward_grains", "fee_grains", "timestamp"):
+            if isinstance(b.get(k), (int, float)) and not isinstance(b.get(k), bool):
+                row[k] = b[k]
+        if isinstance(b.get("status"), str) and b["status"]:
+            row["status"] = b["status"][:20]
+        if isinstance(b.get("effort_pct"), (int, float)) and not isinstance(b.get("effort_pct"), bool):
+            row["effort_pct"] = round(float(b["effort_pct"]), 1)
+        out.append(row)
+    return out
 
 
 def detect_local_node_data_dir(
@@ -994,7 +1081,7 @@ def run_host_collect(target: CollectorTarget) -> str:
 _REMOTE_RPC_SCRIPT = r"""
 import base64, json, os, urllib.request
 CFG = json.loads(__CFG_JSON_STR__)
-ALLOW = {"info", "mempool", "get_headers", "utxos", "address_history"}
+ALLOW = {"info", "mempool", "get_headers", "utxos", "address_history", "get_block"}
 MAX_BYTES = 2 * 1024 * 1024
 
 def read_cookie():
@@ -1033,17 +1120,31 @@ try:
 except Exception:
     out["mempool"] = {}
 try:
-    hdrs = call("get_headers", {"count": 24}) or {}
+    if CFG.get("hdr_from_height") is not None:
+        hdrs = call("get_headers", {"from_height": int(CFG["hdr_from_height"]), "count": min(2000, int(CFG.get("hdr_count") or 2000))}) or {}
+    else:
+        hdrs = call("get_headers", {"count": 24}) or {}
     out["headers"] = hdrs.get("headers") if isinstance(hdrs, dict) else None
 except Exception:
     out["headers"] = None
 addr_hashes = CFG.get("addr_hashes") or []
+utxo_hashes = list(addr_hashes) + [h for h in (CFG.get("extra_addr_hashes") or []) if h not in addr_hashes]
+if utxo_hashes:
+    out["utxos"] = call("utxos", {"addr_hashes": utxo_hashes})
 if addr_hashes:
-    out["utxos"] = call("utxos", {"addr_hashes": addr_hashes})
     try:
         out["history"] = call("address_history", {"addr_hashes": addr_hashes, "include_mempool": True, "limit": 15})
     except Exception:
         out["history"] = None
+cb_ts = {}
+for h in (CFG.get("cb_heights") or [])[:50]:
+    try:
+        b = call("get_block", {"height": int(h)})
+        if isinstance(b, dict) and b.get("timestamp") is not None:
+            cb_ts[str(int(h))] = int(b["timestamp"])
+    except Exception:
+        pass
+out["cb_ts"] = cb_ts
 print(json.dumps(out))
 """
 
@@ -1069,11 +1170,21 @@ def fetch_ssh_rpc_snapshots(
             seen_hashes.add(h)
             addr_hashes.append(h)
 
+    extra_hashes: list[str] = []
+    for addr in (target.richlist_addresses or []):
+        try:
+            _, _, hh = parse_scruple_address(addr)
+        except ValueError:
+            continue
+        if hh not in extra_hashes:
+            extra_hashes.append(hh)
+
     cfg_payload = {
         "rpc_url": clean_url,
         "data_dir": str(target.node_data_dir) if target.node_data_dir else "",
         "cookie_file": str(target.rpc_cookie_file) if target.rpc_cookie_file else "",
         "addr_hashes": addr_hashes,
+        "extra_addr_hashes": extra_hashes,
         "timeout": min(10, target.timeout),
     }
     script = _REMOTE_RPC_SCRIPT.replace("__CFG_JSON_STR__", json.dumps(json.dumps(cfg_payload)))
@@ -1088,7 +1199,7 @@ def fetch_ssh_rpc_snapshots(
         headers=raw.get("headers") if isinstance(raw.get("headers"), list) else None,
     )
     watch_only: dict[str, Any] | None = None
-    if target.watch_only_addresses and "utxos" in raw:
+    if (target.watch_only_addresses or target.richlist_addresses) and "utxos" in raw:
         watch_only = build_watch_only_snapshot(
             addresses=target.watch_only_addresses,
             utxos_raw=raw.get("utxos"),
@@ -1096,35 +1207,135 @@ def fetch_ssh_rpc_snapshots(
             chain_height=node_snap.get("height"),
             coinbase_maturity=int(node_snap.get("coinbase_maturity") or 24),
             mask=target.mask_addresses,
+            extra_addresses=target.richlist_addresses,
         )
     return node_snap, watch_only
 
 
+def _extra_pool_workers(
+    pools: list[dict[str, Any]], watch_addresses: list[str]
+) -> list[dict[str, Any]]:
+    """Pool worker rows from extra pools (e.g. pool.fiatjaf.com).
+
+    Each entry is {"stats": <pool /api/v1/stats json>, "miners": [<pool
+    /api/v1/miner/<addr> json>, ...]}. The miner JSON shares scruple.eu's
+    schema (found / account / active_workers) and supplies the account-level
+    accepted/rejected share counts. If only stats are available, workers are
+    matched from `active_worker_list` by the truncated `address_short`."""
+    rows: list[dict[str, Any]] = []
+    if not pools:
+        return rows
+    matches: list[tuple[str, str]] = []
+    for a in watch_addresses or []:
+        addr = (a or "").strip()
+        if not addr or ":" in addr or len(addr) < 24:
+            continue  # legacy xsl1:<hex> form has no bech32m short to match
+        matches.append((addr[:12], addr[-6:]))
+
+    def _row(wid: str, hps: Any, uptime: Any, agent: Any, sd: Any, bd: Any,
+             acc: Any, rej: Any, name: str) -> dict[str, Any]:
+        return {
+            "worker_id": wid,
+            "rig_id": f"pool/{name}",
+            "mode": "pool",
+            "active": True,
+            "enabled": True,
+            "hashrate_hps": hps,
+            "threads": None,
+            "accepted": acc,
+            "rejected": rej,
+            "blocks_found": 0,
+            "total_hashes": None,
+            "pending_grains": None,
+            "pending_xsl": None,
+            "template_source": "pool-assigned",
+            "transport": "pool-api",
+            "uptime_secs": uptime,
+            "last_share_at": None,
+            "agent": agent,
+            "share_difficulty": sd,
+            "best_difficulty": bd,
+            "schedule": "24/7",
+            "source": "pool_api",
+        }
+
+    for entry in pools:
+        if not isinstance(entry, dict):
+            continue
+        stats = entry.get("stats") if isinstance(entry.get("stats"), dict) else {}
+        name = str(stats.get("pool_name") or "extra-pool").strip()
+        miners = entry.get("miners") or []
+        if miners:
+            for raw in miners:
+                if not isinstance(raw, dict):
+                    continue
+                acct = raw.get("account") if isinstance(raw.get("account"), dict) else {}
+                acc = acct.get("accepted_shares")
+                rej = acct.get("rejected_shares")
+                for w in raw.get("active_workers") or []:
+                    if not isinstance(w, dict):
+                        continue
+                    wid = str(w.get("worker_name") or w.get("worker_id") or "").strip()
+                    if not wid:
+                        continue
+                    rows.append(_row(
+                        wid, w.get("reported_hps"), w.get("connected_secs"),
+                        w.get("agent"), w.get("share_difficulty"),
+                        w.get("best_difficulty"), acc, rej, name,
+                    ))
+            continue
+        # stats-only fallback: match by truncated address_short
+        for w in stats.get("active_worker_list") or []:
+            if not isinstance(w, dict):
+                continue
+            short = str(w.get("address_short") or "")
+            if not any(short.startswith(pfx) and short.endswith(sfx) for pfx, sfx in matches):
+                continue
+            wid = str(w.get("worker_name") or w.get("worker_id") or "").strip()
+            if not wid:
+                continue
+            rows.append(_row(
+                wid, w.get("reported_hps"), w.get("connected_secs"), w.get("agent"),
+                w.get("share_difficulty"), w.get("best_difficulty"), None, None, name,
+            ))
+    return rows
+
+
 def _pool_api_workers(pool_miner: dict[str, Any]) -> list[dict[str, Any]]:
-    if not pool_miner.get("ok"):
+    """Build worker rows from the cherry-picked compact pool_miner dict
+    (ok/worker_name/hashrate_hps/accepted/rejected/uptime_secs)."""
+    if not (pool_miner.get("ok") or pool_miner.get("found")):
         return []
     pm_pool_name = pool_miner.get("pool_name") or "scruple-pool"
+    totals_by_name: dict[str, dict[str, Any]] = {
+        wt.get("worker_name"): wt
+        for wt in pool_miner.get("worker_totals") or []
+        if wt.get("worker_name")
+    }
+    account = pool_miner.get("account") or {}
     rows: list[dict[str, Any]] = []
     for pw in pool_miner.get("active_workers") or []:
+        name = pw.get("worker_name") or pw.get("worker_id")
+        wt = totals_by_name.get(name, {})
         rows.append(
             {
-                "worker_id": pw["worker_name"],
+                "worker_id": name,
                 "rig_id": f"pool/{pm_pool_name}",
                 "mode": "pool",
                 "active": True,
                 "enabled": True,
-                "hashrate_hps": pw["hashrate_hps"],
+                "hashrate_hps": pw.get("hashrate_hps", pw.get("reported_hps")),
                 "threads": None,
-                "accepted": pw["accepted"],
-                "rejected": pw["rejected"],
-                "blocks_found": 0,
-                "total_hashes": None,
-                "pending_grains": pool_miner.get("pending_grains"),
+                "accepted": pw.get("accepted", wt.get("accepted_shares", 0)),
+                "rejected": pw.get("rejected", wt.get("rejected_shares", 0)),
+                "blocks_found": pool_miner.get("blocks_found", account.get("blocks_found", 0)),
+                "total_hashes": wt.get("accepted_work"),
+                "pending_grains": pool_miner.get("pending_grains", account.get("pending_grains")),
                 "pending_xsl": pool_miner.get("pending_xsl"),
                 "template_source": "pool-assigned",
                 "transport": "pool-api",
-                "uptime_secs": pw["uptime_secs"],
-                "last_share_at": pw.get("last_share_at"),
+                "uptime_secs": pw.get("uptime_secs", pw.get("connected_secs")),
+                "last_share_at": pw.get("last_share_at") or wt.get("last_share_at"),
                 "agent": pw.get("agent"),
                 "share_difficulty": pw.get("share_difficulty"),
                 "best_difficulty": pw.get("best_difficulty"),
@@ -1174,6 +1385,84 @@ def _scrub_log_lines(sec: dict[str, str], limit: int = 40) -> list[str]:
     return [item[2] for item in rows[-limit:]]
 
 
+def _build_solo_coinbase_ledger(target: CollectorTarget, watch_only: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Persistent on-chain coinbase ledger from UTXO coinbase outputs (survives later spends)."""
+    log_dir = Path(target.log_dir) if target.log_dir else Path("data/logs")
+    cache_path = log_dir.parent / "solo_coinbases.json"
+    entries: dict[tuple[str, int, int], dict[str, Any]] = {}
+    try:
+        if cache_path.is_file():
+            old = json.loads(cache_path.read_text(encoding="utf-8"))
+            if isinstance(old, list):
+                for e in old:
+                    if isinstance(e, dict) and e.get("hash") and e.get("height") is not None:
+                        k = (str(e["hash"]), int(e["height"]), int(e.get("out_index") or 0))
+                        entries[k] = e
+    except Exception:
+        pass
+
+    current = (watch_only or {}).get("coinbase_utxos") if isinstance(watch_only, dict) else None
+    if not current and not entries:
+        return []
+    for c in (current or []):
+        try:
+            k = (str(c["hash"]), int(c["height"]), int(c.get("out_index") or 0))
+        except (KeyError, TypeError, ValueError):
+            continue
+        prev = entries.get(k) or {}
+        entries[k] = {
+            "hash": k[0],
+            "height": k[1],
+            "out_index": k[2],
+            "amount_grains": int(c["amount_grains"]),
+            "timestamp": prev.get("timestamp"),
+        }
+
+    missing = sorted({k[1] for k in entries if not entries[k].get("timestamp")})[:40]
+    ts_map: dict[str, int] = {}
+    if missing:
+        cfg_payload = {
+            "rpc_url": (target.rpc_url or "http://127.0.0.1:18332").strip().rstrip("/"),
+            "data_dir": str(target.node_data_dir) if target.node_data_dir else "",
+            "cookie_file": str(target.rpc_cookie_file) if target.rpc_cookie_file else "",
+            "addr_hashes": [],
+            "extra_addr_hashes": [],
+            "cb_heights": missing,
+            "timeout": min(8, target.timeout or 8),
+        }
+        try:
+            if target.transport == "ssh" and target.ssh_host:
+                script = _REMOTE_RPC_SCRIPT.replace("__CFG_JSON_STR__", json.dumps(json.dumps(cfg_payload)))
+                raw = json.loads(_run_ssh_stdin(target.ssh_host, script, ["python3", "-"], target.timeout).strip())
+                ts_map = raw.get("cb_ts") or {}
+            elif target.rpc_url and target.transport != "pool-only":
+                ddir = target.node_data_dir or detect_local_node_data_dir()
+                cli = ScrupleRpcClient(rpc_url=target.rpc_url, data_dir=ddir, cookie_file=target.rpc_cookie_file, timeout=min(8, target.timeout or 8))
+                for h in missing:
+                    b = cli.call("get_block", {"height": int(h)})
+                    if isinstance(b, dict) and b.get("timestamp") is not None:
+                        ts_map[str(int(h))] = int(b["timestamp"])
+        except Exception:
+            ts_map = {}
+        for key_e, ent in entries.items():
+            ts = ts_map.get(str(key_e[1]))
+            if ts is not None:
+                ent["timestamp"] = int(ts)
+
+    out_list = sorted(
+        [e for e in entries.values() if isinstance(e.get("timestamp"), int) and e["amount_grains"] > 0],
+        key=lambda d: -int(d["height"]),
+    )[:200]
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cache_path.with_name(cache_path.name + f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(list(entries.values())[-200:], separators=(",", ":")), encoding="utf-8")
+        os.replace(tmp, cache_path)
+    except OSError:
+        pass
+    return out_list
+
+
 def build_record(
     *,
     target: CollectorTarget,
@@ -1182,7 +1471,10 @@ def build_record(
     watch_only: dict[str, Any] | None = None,
     pool_raw: dict[str, Any] | None = None,
     pool_miner_raw: dict[str, Any] | None = None,
+    extra_pools: list[dict[str, Any]] | None = None,
     rate_raw: dict[str, Any] | None = None,
+    pool_blocks: list[dict[str, Any]] | None = None,
+    solo_coinbases: list[dict[str, Any]] | None = None,
     now_utc: dt.datetime | None = None,
 ) -> dict[str, Any]:
     """Assemble a JSONL v2 telemetry record (backward-compatible with v1)."""
@@ -1375,6 +1667,7 @@ def build_record(
             }
         )
     workers.extend(_pool_api_workers(pool_miner))
+    workers.extend(_extra_pool_workers(extra_pools or [], target.watch_only_addresses))
 
     # Node security & lag checks
     node_present = "scruple-node" in units and (node_u["active"] or node_u["enabled"])
@@ -1548,6 +1841,8 @@ def build_record(
         "node_posture": node_posture,
         "pool_api": pool_api,
         "pool_miner": pool_miner,
+        "pool_blocks": pool_blocks or [],
+        "solo_coinbases": solo_coinbases or [],
         "watch_only": watch_only or {"ok": False, "configured": False},
         "recent_logs": _scrub_log_lines(sec),
         "security_warnings": security_warnings,
@@ -1573,6 +1868,7 @@ def build_pool_only_record(
     watch_only: dict[str, Any] | None = None,
     pool_raw: dict[str, Any] | None = None,
     pool_miner_raw: dict[str, Any] | None = None,
+    pool_blocks: list[dict[str, Any]] | None = None,
     now_utc: dt.datetime | None = None,
 ) -> dict[str, Any]:
     """Assemble a JSONL v2 telemetry record in `pool-only` mode (with optional local node RPC)."""
@@ -1718,6 +2014,7 @@ def build_pool_only_record(
         "node_posture": node_posture,
         "pool_api": pool_api,
         "pool_miner": pool_miner,
+        "pool_blocks": pool_blocks or [],
         "watch_only": wo,
         "security_warnings": [],
         "derived": {
@@ -1740,9 +2037,13 @@ def append_jsonl(log_dir: Path, record: dict[str, Any]) -> Path:
     log_dir.mkdir(parents=True, exist_ok=True)
     day = str(record["collected_at"])[:10].replace("-", "")
     target = log_dir / f"{rig_id}-{day}.jsonl"
-    line = json.dumps(record, separators=(",", ":"), sort_keys=False) + "\n"
+    line = json.dumps(record, separators=(",", ":"), sort_keys=False)
+    from . import logcrypt  # local import to avoid cycle at module load
+    key = logcrypt.load_key(log_dir)
+    if key is not None:
+        line = logcrypt.encrypt_line(line, key)
     with target.open("a", encoding="utf-8") as fh:
-        fh.write(line)
+        fh.write(line + "\n")
         fh.flush()
     return target
 
@@ -1785,23 +2086,23 @@ def collect_once(
                                 chain_height=node_snap_po.get("height"),
                                 coinbase_maturity=int(node_snap_po.get("coinbase_maturity") or 24),
                                 mask=target.mask_addresses,
+                                extra_addresses=target.richlist_addresses,
                             )
                     except Exception:
                         node_snap_po = None
                         watch_only_po = None
             pool_raw = fetch_json(target.pool_api_url, timeout=target.timeout) if target.pool_api_url else None
-            pm_url = (
-                pool_miner_api_url(target.pool_api_url, target.watch_only_addresses[0])
-                if (target.pool_api_url and target.watch_only_addresses)
-                else None
+            pool_miner_raw = fetch_pool_miner_merged(
+                target.pool_api_url, target.watch_only_addresses, target.timeout
             )
-            pool_miner_raw = fetch_json(pm_url, timeout=target.timeout) if pm_url else None
+        pool_blocks_po = fetch_pool_blocks(target.pool_api_url, timeout=min(8, target.timeout)) if (target.external_apis and target.pool_api_url and fixture_dir is None) else []
         return build_pool_only_record(
             target=target,
             node_snap=node_snap_po,
             watch_only=watch_only_po,
             pool_raw=pool_raw,
             pool_miner_raw=pool_miner_raw,
+            pool_blocks=pool_blocks_po,
         )
 
     if fixture_dir is not None:
@@ -1863,6 +2164,7 @@ def collect_once(
                         chain_height=node_snap.get("height"),
                         coinbase_maturity=int(node_snap.get("coinbase_maturity") or 24),
                         mask=target.mask_addresses,
+                        extra_addresses=target.richlist_addresses,
                     )
         except Exception:
             node_snap = None
@@ -1872,24 +2174,53 @@ def collect_once(
         if target.external_apis and target.pool_api_url
         else None
     )
-    pm_url = (
-        pool_miner_api_url(target.pool_api_url, target.watch_only_addresses[0])
-        if (
-            target.external_apis
-            and target.pool_miner_api_enabled
-            and target.pool_api_url
-            and target.watch_only_addresses
+    pool_miner_raw: dict[str, Any] | None = None
+    if (
+        target.external_apis
+        and target.pool_miner_api_enabled
+        and target.pool_api_url
+        and target.watch_only_addresses
+    ):
+        pool_miner_raw = fetch_pool_miner_merged(
+            target.pool_api_url, target.watch_only_addresses, target.timeout
         )
-        else None
-    )
-    pool_miner_raw = (
-        fetch_json(pm_url, timeout=target.timeout) if pm_url else None
-    )
     rate_raw = (
         fetch_json(target.rate_url, timeout=target.timeout)
         if target.external_apis and target.rate_url
         else None
     )
+    extra_pools: list[dict[str, Any]] = []
+    if target.external_apis and target.extra_pool_urls:
+        for extra_url in target.extra_pool_urls:
+            try:
+                raw_stats = fetch_json(extra_url, timeout=target.timeout)
+            except Exception:
+                raw_stats = None
+            miners: list[dict[str, Any]] = []
+            for addr in target.watch_only_addresses or []:
+                murl = pool_miner_api_url(extra_url, addr)
+                if not murl:
+                    continue
+                try:
+                    mraw = fetch_json(murl, timeout=target.timeout)
+                except Exception:
+                    mraw = None
+                if isinstance(mraw, dict) and mraw.get("found"):
+                    miners.append(mraw)
+            if isinstance(raw_stats, dict) or miners:
+                extra_pools.append(
+                    {"stats": raw_stats if isinstance(raw_stats, dict) else None, "miners": miners}
+                )
+
+    solo_cb_live: list[dict[str, Any]] = []
+    try:
+        solo_cb_live = _build_solo_coinbase_ledger(target, watch_only)
+    except Exception:
+        solo_cb_live = []
+
+    pool_blocks_live: list[dict[str, Any]] = []
+    if target.external_apis and target.pool_api_url:
+        pool_blocks_live = fetch_pool_blocks(target.pool_api_url, timeout=min(8, target.timeout))
 
     return build_record(
         target=target,
@@ -1899,7 +2230,177 @@ def collect_once(
         pool_raw=pool_raw,
         pool_miner_raw=pool_miner_raw,
         rate_raw=rate_raw,
+        extra_pools=extra_pools,
+        pool_blocks=pool_blocks_live,
+        solo_coinbases=solo_cb_live,
     )
+
+
+def _work_int_from_header(h: dict[str, Any]) -> int | None:
+    w = h.get("work")
+    try:
+        if isinstance(w, int):
+            return w if w > 0 else None
+        if isinstance(w, str) and w:
+            v = int(w, 16)
+            return v if v > 0 else None
+    except (TypeError, ValueError):
+        pass
+    bits = h.get("target_bits")
+    try:
+        v = int(str(bits), 16)
+        exp = (v >> 24) & 0xFF
+        mant = v & 0xFFFFFF
+        if mant > 0:
+            val = int(round((2 ** (256 - 8 * (exp - 3))) / mant))
+            return val if val > 0 else None
+    except (TypeError, ValueError):
+        pass
+    return None
+
+
+def sync_push_net_headers(target: CollectorTarget, cfg: Any) -> dict[str, Any]:
+    """Cache full node headers locally and push to server's /api/v1/ingest/net-headers sidecar.
+
+    Pushes last 120 headers every >= 180s (marker mtime), and full header set in 2,000-row
+    chunks every >= 6h (or when marker missing). Server merges by height, so pushes are idempotent.
+    """
+    import time as _t
+
+    push_url = (getattr(cfg, "collector_push_url", "") or "").strip()
+    token = getattr(cfg, "collector_push_token", "") or ""
+    if not push_url or len(token) < 32:
+        return {"ok": False, "skipped": "no push configured"}
+    marker_dir = Path(target.log_dir).parent if target.log_dir else Path("data")
+    cache_file = marker_dir / "net_headers_cache.json"
+    full_marker = marker_dir / ".net_headers_full_push"
+    inc_marker = marker_dir / ".net_headers_inc_push"
+
+    now_ts = _t.time()
+    try:
+        if inc_marker.is_file() and (now_ts - inc_marker.stat().st_mtime) < 180.0:
+            return {"ok": True, "skipped": "throttled"}
+    except OSError:
+        pass
+
+    # load local header cache {height: [ts, work]}
+    local_map: dict[int, list[int]] = {}
+    try:
+        if cache_file.is_file():
+            raw = json.loads(cache_file.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                for k, v in raw.items():
+                    if isinstance(v, list) and len(v) == 2:
+                        local_map[int(k)] = [int(v[0]), int(v[1])]
+    except Exception:
+        local_map = {}
+
+    # query latest tip height + fetch missing tail over SSH
+    local_max = max(local_map) if local_map else 0
+    fetch_from = local_max + 1 if local_max > 0 else 1
+    need_full_fetch = local_max == 0
+    # fetch in batches up to 12 batches of 2000 per run (24k headers covers full chain easily)
+    batches = 0
+    tip_h = local_max
+    while batches < 12:
+        cfg_payload = {
+            "rpc_url": (target.rpc_url or "http://127.0.0.1:18332").strip().rstrip("/"),
+            "data_dir": str(target.node_data_dir) if target.node_data_dir else "",
+            "cookie_file": str(target.rpc_cookie_file) if target.rpc_cookie_file else "",
+            "addr_hashes": [],
+            "hdr_from_height": int(fetch_from),
+            "hdr_count": 2000,
+            "timeout": min(15, target.timeout or 15),
+        }
+        got_n = 0
+        got_info = False
+        if target.transport == "ssh" and target.ssh_host:
+            script = _REMOTE_RPC_SCRIPT.replace("__CFG_JSON_STR__", json.dumps(json.dumps(cfg_payload)))
+            raw = json.loads(_run_ssh_stdin(target.ssh_host, script, ["python3", "-"], max(20, target.timeout)).strip())
+            info_h = raw.get("info") or {}
+            tip_h = int(info_h.get("height") or tip_h)
+            got_info = True
+            for h in (raw.get("headers") or []):
+                if not isinstance(h, dict) or h.get("height") is None or h.get("timestamp") is None:
+                    continue
+                w = _work_int_from_header(h)
+                if w:
+                    hh = int(h["height"])
+                    local_map[hh] = [int(h["timestamp"]), int(w)]
+                    got_n += 1
+                    fetch_from = max(fetch_from, hh + 1)
+        else:
+            ddir = target.node_data_dir or detect_local_node_data_dir()
+            cli = ScrupleRpcClient(rpc_url=target.rpc_url, data_dir=ddir, cookie_file=target.rpc_cookie_file, timeout=min(15, target.timeout or 15))
+            info = cli.call("info")
+            tip_h = int(info.get("height") or tip_h)
+            got_info = True
+            res = cli.call("get_headers", {"from_height": int(fetch_from), "count": 2000})
+            hs = (res or {}).get("headers") if isinstance(res, dict) else None
+            for h in (hs or []):
+                if not isinstance(h, dict) or h.get("height") is None or h.get("timestamp") is None:
+                    continue
+                w = _work_int_from_header(h)
+                if w:
+                    hh = int(h["height"])
+                    local_map[hh] = [int(h["timestamp"]), int(w)]
+                    got_n += 1
+                    fetch_from = max(fetch_from, hh + 1)
+        batches += 1
+        if not got_info or got_n == 0 or fetch_from > tip_h:
+            break
+        # loop continues until caught up to tip
+        if fetch_from <= tip_h and got_n < 1900 and batches >= 1:
+            break
+
+    # prune local map to last 30,000 heights
+    if len(local_map) > 30000:
+        keep = sorted(local_map)[-30000:]
+        local_map = {k: local_map[k] for k in keep}
+    try:
+        marker_dir.mkdir(parents=True, exist_ok=True)
+        tmp_c = cache_file.with_name(cache_file.name + f".{os.getpid()}.tmp")
+        tmp_c.write_text(json.dumps(local_map, separators=(",", ":")), encoding="utf-8")
+        os.replace(tmp_c, cache_file)
+    except OSError:
+        pass
+
+    priv_url = push_url
+    if priv_url.endswith("/api/v1/ingest"):
+        priv_url = priv_url[: -len("/api/v1/ingest")] + "/api/v1/ingest/net-headers"
+    elif "/api/v1/ingest" in priv_url:
+        priv_url = priv_url.replace("/api/v1/ingest", "/api/v1/ingest/net-headers")
+    else:
+        priv_url = priv_url.rstrip("/") + "/api/v1/ingest/net-headers"
+
+    do_full = True
+    try:
+        do_full = (not full_marker.is_file()) or (now_ts - full_marker.stat().st_mtime) >= 21600.0
+    except OSError:
+        do_full = True
+
+    sorted_hs = sorted(local_map.items())
+    pushed = 0
+    if do_full:
+        for i in range(0, len(sorted_hs), 2000):
+            chunk = [[h, v[0], v[1]] for h, v in sorted_hs[i:i + 2000]]
+            push_record({"schema": "net_headers_v1", "headers": chunk}, push_url=priv_url, rig_id=target.rig_id, token=token,
+                        timeout=20, allow_insecure_http=bool(getattr(cfg, "collector_allow_insecure_http_push", False)), log_key=None)
+            pushed += len(chunk)
+        try:
+            full_marker.touch()
+        except OSError:
+            pass
+    else:
+        chunk = [[h, v[0], v[1]] for h, v in sorted_hs[-120:]]
+        push_record({"schema": "net_headers_v1", "headers": chunk}, push_url=priv_url, rig_id=target.rig_id, token=token,
+                    timeout=15, allow_insecure_http=bool(getattr(cfg, "collector_allow_insecure_http_push", False)), log_key=None)
+        pushed = len(chunk)
+    try:
+        inc_marker.touch()
+    except OSError:
+        pass
+    return {"ok": True, "pushed": pushed, "full": do_full, "total_cached": len(local_map), "tip_h": tip_h}
 
 
 def push_record(
@@ -1909,6 +2410,7 @@ def push_record(
     token: str,
     timeout: int = 10,
     allow_insecure_http: bool = False,
+    log_key: str | None = None,
 ) -> dict[str, Any]:
     """Sign and push a telemetry record to a remote ScrupleOS ingest endpoint."""
     clean_rig = validate_rig_id(rig_id)
@@ -1942,6 +2444,7 @@ def push_record(
             "X-Scruple-Timestamp": str(ts),
             "X-Scruple-Nonce": nonce,
             "X-Scruple-Signature": sig,
+            **({"X-Scruple-Log-Key": log_key} if log_key else {}),
         },
     )
     try:

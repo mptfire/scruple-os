@@ -5,23 +5,27 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#8b5cf6">
 <title>ScrupleOS — XSL Fleet Dashboard</title>
-<link rel="icon" href="static/assets/favicon-32.png" type="image/png">
-<link rel="apple-touch-icon" href="static/assets/apple-touch-icon.png">
+<link rel="icon" href="static/assets/favicon.ico?v=1.0.0" sizes="any">
+<link rel="icon" href="static/assets/favicon-32.png?v=1.0.0" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="static/assets/apple-touch-icon.png?v=1.0.0">
 <link rel="manifest" href="site.webmanifest">
 <link rel="stylesheet" href="static/brand.css">
 </head>
 <body>
 <div class="wrap">
+  <svg class="svg-defs" aria-hidden="true"><symbol id="xsl-glyph" viewBox="153.6 159.0 198.7 194.1"><g fill="currentColor"><path d="M675 -24Q389 -24 229.5 111.0Q70 246 70 489H367Q370 366 452.0 297.5Q534 229 677 229Q805 229 883.0 281.0Q961 333 961 420Q961 492 898.5 537.0Q836 582 694 613L537 647Q99 742 99 1061Q99 1197 170.0 1298.5Q241 1400 368.0 1457.0Q495 1514 665 1514Q922 1514 1072.5 1386.0Q1223 1258 1230 1033H942Q934 1139 860.0 1200.0Q786 1261 666 1261Q552 1261 479.5 1209.0Q407 1157 407 1076Q407 1007 467.0 965.0Q527 923 664 893L807 862Q1045 811 1155.5 709.5Q1266 608 1266 440Q1266 225 1108.0 100.5Q950 -24 675 -24Z" transform="translate(181.611,341.254) scale(0.114434,-0.114434)"/><rect x="162.67" y="246.10" width="180.66" height="27.81" rx="2.22"/></g></symbol></svg>
   <div id="bannerStale" class="banner stale">STALE — last telemetry <span id="staleAge">?</span></div>
   <div id="bannerRegr" class="banner regr">CONFIG REGRESSION — <span id="regrReasons">?</span></div>
   <div id="bannerSec" class="banner sec">SECURITY / TEMPLATE WARNING — <span id="secReasons">?</span></div>
 
   <header>
     <div class="brandwrap">
-      <img src="static/assets/logo.svg" alt="" class="brandlogo">
-      <h1>SCRUPLE<span>OS ℈</span></h1>
+      <img src="static/assets/logo.svg?v=1.0.0" alt="" class="brandlogo">
+      <h1>SCRUPLE<span>OS</span><svg class="hdr-xsl" aria-hidden="true"><use href="#xsl-glyph"/></svg></h1>
     </div>
     <span class="chip" id="chipMine">Idle</span>
+    <span class="chip" id="chipFresh">fresh —</span>
+    <span class="chip" id="chipKey">log key —</span>
     <span class="spacer"></span>
     <span id="clock">—</span>
     <button id="refreshBtn" class="btn" type="button">Refresh</button>
@@ -29,33 +33,37 @@
     <button id="logoutBtn" class="btn hidden" type="button">Logout</button>
   </header>
 
+  <nav class="pagetabs" aria-label="Dashboard pages">
+    <button id="pageTabMining" class="ptab on" data-page="mining" type="button">Mining</button>
+    <button id="pageTabWallets" class="ptab" data-page="wallets" type="button">Wallets</button>
+    <button id="pageTabSkyline" class="ptab" data-page="skyline" type="button">Skyline</button>
+    <button id="pageTabField" class="ptab" data-page="field" type="button">Field</button>
+    <button id="pageTabRich" class="ptab" data-page="richlist" type="button">Rich List</button>
+    <button id="pageTabChain" class="ptab" data-page="chain" type="button">Chain</button>
+  </nav>
+
+<div id="pageMining">
   <div class="fleetbar" id="fleetBar"></div>
 
   <div class="stack">
     <div class="panel">
       <div class="panelhead">
-        <h2>hashrate &amp; telemetry</h2>
-        <div class="ctrlgrp">
-          <div class="btngrp" id="styleGrp" aria-label="Chart style">
-            <button data-s="osc" class="on" type="button">Osc</button>
-            <button data-s="bars" type="button">Bars</button>
-            <button data-s="step" type="button">Step</button>
-          </div>
-          <div class="btngrp">
-            <button id="mHps" class="on" type="button">Hashrate</button>
-            <button id="mTemp" type="button">Temp</button>
-          </div>
+        <h2 id="chartHeading">hashrate history</h2>
+        <div class="tabstrip" role="group" aria-label="Chart metric">
+          <button id="mHps" class="on" type="button">Hashrate</button>
+          <button id="mTemp" type="button">Temp</button>
         </div>
       </div>
 
-      <div class="row">
-        <div class="big" id="hps">—</div>
-        <small id="hpsSub" class="dimtxt">—</small>
-        <span class="spacer"></span>
-        <div class="btngrp" id="rangeGrp">
+      <div class="hero-row">
+        <div class="hero-left">
+          <div class="big" id="hps">—</div>
+          <small id="hpsSub" class="dimtxt">—</small>
+        </div>
+        <div class="tabstrip" id="rangeGrp" aria-label="Time range">
           <button data-h="1" type="button">1h</button>
-          <button data-h="6" class="on" type="button">6h</button>
-          <button data-h="24" type="button">24h</button>
+          <button data-h="6" type="button">6h</button>
+          <button data-h="24" class="on" type="button">24h</button>
           <button data-h="168" type="button">7d</button>
           <button data-h="720" type="button">30d</button>
         </div>
@@ -63,53 +71,140 @@
 
       <div id="chartBox" class="chartbox">
         <div class="chart-head">
-          <span id="chartTitle">OSCILLOSCOPE · 6H</span>
+          <span id="chartTitle">HASHRATE · 24H</span>
           <span id="chartHover" class="dimtxt">hover graph for sample</span>
         </div>
-        <div class="chart-stage">
-          <canvas id="chartCanvas" class="chart-canvas" width="760" height="176" aria-label="Telemetry history graph"></canvas>
+        <div class="chart-grid">
+          <div class="y-axis" id="chartYAxis" aria-hidden="true"></div>
+          <div class="plot" id="chartPlot" role="img" aria-label="Telemetry history chart">
+            <svg id="chartSvg" viewBox="0 0 1000 320" preserveAspectRatio="none">
+              <defs>
+                <linearGradient id="areaGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#8b5cf6" stop-opacity="0.30"></stop>
+                  <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0.02"></stop>
+                </linearGradient>
+              </defs>
+              <g id="chartGrid"></g>
+              <g id="chartAreas"></g>
+              <g id="chartLines"></g>
+            </svg>
+            <div class="cursor hidden" id="chartCursor"></div>
+            <div class="dot hidden" id="chartDot"></div>
+            <div class="tip hidden" id="chartTip">
+              <div class="tip-time" id="tipTime">—</div>
+              <div class="tip-value" id="tipVal">—</div>
+              <div class="tip-sub" id="tipSub"></div>
+              <div class="tip-sub" id="tipRaw"></div>
+            </div>
+            <div class="chart-empty hidden" id="chartEmpty">History is still building. Two samples are needed to draw a line.</div>
+          </div>
+          <div class="x-axis" id="chartXAxis" aria-hidden="true"></div>
         </div>
-        <div class="chart-axis">
-          <span id="axisStart">—</span>
-          <span id="axisMid">—</span>
-          <span id="axisEnd">—</span>
-        </div>
+        <p class="smoothing-note" id="chartNote"></p>
       </div>
 
       <div class="chartsum">
-        <div><span>AVERAGE</span><strong id="sumAvg">—</strong></div>
-        <div><span>PEAK</span><strong id="sumPeak">—</strong></div>
-        <div><span>LOWEST</span><strong id="sumMin">—</strong></div>
-        <div><span>COVERING</span><strong id="sumSpan">—</strong></div>
+        <div><span>Average</span><strong id="sumAvg">—</strong></div>
+        <div><span>Peak</span><strong id="sumPeak">—</strong></div>
+        <div><span>Lowest</span><strong id="sumMin">—</strong></div>
+        <div><span>Covering</span><strong id="sumSpan">—</strong></div>
       </div>
 
-      <div class="statcol">
-        <div class="stat"><div class="l">WORKERS</div><div class="v" id="stWorkers">—</div>
-          <div class="s" id="stWorkersSub">—</div></div>
-        <div class="stat"><div class="l">POWER / ENERGY</div><div class="v" id="stEff">—</div>
-          <div class="s" id="stWatts">—</div></div>
-        <div class="stat" id="statEvBox"><div class="l">HOURS &amp; EXPECTED</div><div class="v" id="stHoursToday">—</div>
-          <div class="s" id="stEvSub">—</div></div>
-        <div class="stat"><div class="l">BLOCKS / REWARDS</div><div class="v" id="stBlocks">—</div>
-          <div class="s" id="stRewards">—</div></div>
+      <div class="kvgrid">
+        <div class="kvcell">
+          <span class="kl">Power</span>
+          <strong class="kv" id="kPower">—</strong>
+          <small class="ks" id="kPowerSub">—</small>
+        </div>
+        <div class="kvcell">
+          <span class="kl">Expected yield</span>
+          <strong class="kv" id="kExp">—</strong>
+          <small class="ks" id="kExpSub">—</small>
+        </div>
+        <div class="kvcell">
+          <span class="kl">Pool unpaid</span>
+          <strong class="kv" id="kPoolPend">—</strong>
+          <small class="ks" id="kPoolSub">—</small>
+        </div>
+        <div class="kvcell">
+          <span class="kl">Workers active</span>
+          <strong class="kv" id="kWorkers">—</strong>
+          <small class="ks" id="kWorkersSub">—</small>
+        </div>
       </div>
+    </div>
+
+    <div class="panel" id="versusPanel">
+      <div class="panelhead">
+        <h2>solo vs pool — which is best so far</h2>
+        <div class="ctrlgrp">
+          <span class="dimtxt" id="vsSpan">—</span>
+          <div class="tabstrip" id="vsTabs" role="group" aria-label="Comparison window">
+            <button data-vh="24" type="button">24h</button>
+            <button data-vh="168" class="on" type="button">7d</button>
+            <button data-vh="all" type="button">All logged</button>
+          </div>
+        </div>
+      </div>
+      <div class="vs-verdict">
+        <strong id="vsHeadline">Loading solo vs pool comparison…</strong>
+        <p id="vsNote" class="dimtxt"></p>
+      </div>
+      <div class="tblwrap vs-tblwrap">
+        <table class="vs-table">
+          <thead><tr><th class="vs-l">Metric</th><th id="vsColSolo">Solo (own node)</th><th id="vsColPool">Pool (scruple.eu)</th></tr></thead>
+          <tbody id="vsBody"></tbody>
+        </table>
+      </div>
+      <div class="vs-bars" id="vsBars"></div>
+      <p class="dimtxt vs-foot" id="vsFootnote"></p>
     </div>
 
     <div class="panel">
       <div class="tabs">
         <button id="tabWorkers" class="tabbtn on" type="button">Workers</button>
-        <button id="tabLedger" class="tabbtn" type="button">Blocks &amp; Payouts</button>
-        <button id="tabSecurity" class="tabbtn" type="button">Security &amp; Posture</button>
+        <button id="tabChain" class="tabbtn" type="button">Blocks &amp; Mempool</button>
+        <button id="tabLedger" class="tabbtn" type="button">Payouts</button>
+        <button id="tabSecurity" class="tabbtn" type="button">Security</button>
       </div>
       <div class="tabstage">
         <div id="paneWorkers" class="tblwrap">
           <table>
             <thead><tr>
-              <th>Worker</th><th>Rig</th><th>Mode</th><th>Template</th>
-              <th>Transport</th><th>Hashrate</th><th>Threads</th><th>Shares / Blocks</th><th>Uptime / Last Seen</th><th>Today / Sched</th><th>Status</th>
+              <th>Worker</th><th>Pool / Mode</th><th>Hashrate</th><th>Shares / Blocks</th><th>Uptime</th><th>Today</th><th>Status</th>
             </tr></thead>
             <tbody id="workersBody"></tbody>
           </table>
+        </div>
+        <div id="paneChain" class="hidden">
+          <div class="mpstrip">
+            <span class="mpitem"><span class="livek">MEMPOOL</span><strong id="mpCount">—</strong></span>
+            <span class="mpitem"><span class="livek">SIZE</span><strong id="mpBytes">—</strong></span>
+            <span class="mpitem"><span class="livek">MEDIAN FEE</span><strong id="mpFee">—</strong></span>
+            <span class="mpitem"><span class="livek">DS-PROOFS</span><strong id="mpDsproof">—</strong></span>
+            <span class="spacer"></span>
+            <span class="dimtxt" id="mpPoolNote"></span>
+          </div>
+          <div class="explorer-grid">
+            <div>
+              <div class="subhead">Recent blocks</div>
+              <div class="tblwrap">
+                <table>
+                  <thead><tr id="recentBlocksHeadRow"></tr></thead>
+                  <tbody id="recentBlocksBody"></tbody>
+                </table>
+              </div>
+            </div>
+            <div>
+              <div class="subhead">Mempool transactions</div>
+              <div class="tblwrap">
+                <table>
+                  <thead><tr><th>TxID</th><th>Fee rate</th><th>Fee</th><th>In/Out</th></tr></thead>
+                  <tbody id="mempoolBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
         </div>
         <div id="paneLedger" class="tblwrap hidden">
           <table>
@@ -137,8 +232,8 @@
           <span class="pill" id="woTargetPill">—</span>
         </div>
         <div class="addrbar">
-          <span class="addrbar-lbl">payout address</span>
-          <code id="woPayoutAddr">—</code>
+          <span class="addrbar-lbl">payout addresses</span>
+          <div id="woPayoutAddr" class="woaddrs">—</div>
         </div>
         <dl class="kv">
           <dt id="lblWoMature">mature spendable</dt><dd id="woMature">—</dd>
@@ -164,10 +259,7 @@
               <dt>cpu model</dt><dd id="cpuModel" class="wrapval">—</dd>
               <dt>miner uptime</dt><dd id="rigUptime">—</dd>
             </dl>
-            <dl class="kv">
-              <dt>hours mined today</dt><dd id="hoursToday">—</dd>
-              <dt>electricity today</dt><dd id="kwhToday">—</dd>
-            </dl>
+
             <div>
               <div class="meterrow"><span class="k" id="lblTemp1">Temp</span>
                 <div class="bar" id="barTctl"><i class="meter-fill"></i></div><span id="vTctl" class="tempval">—</span></div>
@@ -186,17 +278,13 @@
               <dl class="kv">
                 <dt>memory used</dt><dd id="memUsed">—</dd>
                 <dt>fan rpm</dt><dd id="fanRpm">—</dd>
-                <dt>expected 24h</dt><dd id="xslDay24">—</dd>
               </dl>
               <dl class="kv">
                 <dt>sensor driver</dt><dd id="sensorPill">—</dd>
                 <dt>total hashes</dt><dd id="totHashes">—</dd>
                 <dt>warnings</dt><dd id="warns">—</dd>
               </dl>
-              <dl class="kv hidden" id="poolPanel">
-                <dt>pool / effort</dt><dd id="poolInfo">—</dd>
-                <dt>pool pending</dt><dd id="poolPend">—</dd>
-              </dl>
+
             </div>
           </details>
         </div>
@@ -217,16 +305,31 @@
 
       <div class="panel">
         <div class="panelhead">
-          <h2>chain, node &amp; epoch</h2>
+          <h2>chain, round &amp; node</h2>
           <span class="pill" id="posturePill">—</span>
         </div>
         <dl class="kv">
           <dt id="lblChEndpoint">node endpoint</dt><dd id="chEndpoint">—</dd>
-          <dt>height / last block</dt><dd id="chHeight">—</dd>
-          <dt>network / our share</dt><dd id="chNet">—</dd>
-          <dt>avg block time</dt><dd id="chBlockTime">—</dd>
-          <dt id="lblChMempool">mempool / peers</dt><dd id="chMempool">—</dd>
+          <dt>chain height</dt><dd id="chHeight">—</dd>
+          <dt>network</dt><dd id="chNet">—</dd>
+          <dt>avg block</dt><dd id="chBlockTime">—</dd>
+          <dt id="lblChMempool">mempool</dt><dd id="chMempool">—</dd>
         </dl>
+        <div class="epochbox">
+          <div class="epochmeta">
+            <strong id="chEffort">Round clock</strong>
+            <span id="roundClock">—</span>
+          </div>
+          <div class="bar" id="roundBar"><i class="meter-fill"></i></div>
+          <div class="epochmeta submeta">
+            <span id="chEta">—</span>
+            <span>target 5m</span>
+          </div>
+        </div>
+        <div class="epochbox">
+          <div class="epochmeta"><span>Block rhythm</span><span id="rhythmLegend">—</span></div>
+          <div class="blkstrip" id="blockBars"></div>
+        </div>
         <div class="epochbox">
           <div class="epochmeta">
             <span id="epLabel">RandomX epoch —</span>
@@ -235,6 +338,601 @@
           <div class="bar" id="epBar"><i class="meter-fill"></i></div>
         </div>
       </div>
+    </div>
+  </div>
+
+</div>
+
+  <div id="pageChain" class="hidden">
+    <div class="chain-topbar">
+      <div class="chain-brand">
+        <span class="cb-coin-badge" aria-hidden="true"><svg class="cb-coin-svg"><use href="#xsl-glyph"/></svg></span>
+        <strong class="cb-title">Scruple</strong>
+        <span class="dimtxt">A quantum shitcoin. 1 scruple = 1 scruple.</span>
+      </div>
+      <div class="chain-meta">
+        <span class="pill" id="cbNet">mainnet</span>
+        <span class="chip ok" id="cbStatus"><span id="cbStatusText">Connecting…</span></span>
+        <span class="pill" id="cbSource">loading</span>
+        <span class="pill hidden" id="cbCrossChip"></span>
+      </div>
+    </div>
+
+    <div class="cbgrid" id="cbGrid">
+      <div class="cbcol">
+        <section class="panel cbpanel">
+          <h2>Price</h2>
+          <div class="cbhero" id="cbPriceHero"></div>
+          <dl class="cbkv" id="cbDlPrice"></dl>
+        </section>
+        <section class="panel cbpanel">
+          <h2>Supply</h2>
+          <dl class="cbkv" id="cbDlSupply"></dl>
+        </section>
+        <section class="panel cbpanel">
+          <h2>Protocol</h2>
+          <dl class="cbkv" id="cbDlProtocol"></dl>
+        </section>
+        <section class="panel cbpanel">
+          <h2>Milestones</h2>
+          <dl class="cbkv" id="cbDlMilestones"></dl>
+        </section>
+      </div>
+
+      <div class="cbcol">
+        <section class="panel cbpanel">
+          <h2>Blockchain</h2>
+          <dl class="cbkv" id="cbDlChain"></dl>
+        </section>
+        <section class="panel cbpanel">
+          <h2>Block time</h2>
+          <dl class="cbkv" id="cbDlBlockTime"></dl>
+          <div class="cbchart" id="cbChartIntervals" role="img" aria-label="Last 60 block intervals"></div>
+          <div class="cbcap"><span id="cbCapIntervalsL">Last 60 block intervals</span><span id="cbCapIntervalsR">dashed: 5:00 target</span></div>
+        </section>
+        <section class="panel cbpanel">
+          <h2>Latest blocks</h2>
+          <div class="tblwrap">
+            <table class="cbtable">
+              <thead><tr><th>Height</th><th>Age</th><th>Interval</th><th>Txs</th><th>Size</th></tr></thead>
+              <tbody id="cbLatestBody"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+
+      <div class="cbcol">
+        <section class="panel cbpanel">
+          <h2>Mining</h2>
+          <dl class="cbkv" id="cbDlMining"></dl>
+          <div class="cbchart" id="cbChartHashrate" role="img" aria-label="Network hashrate since genesis"></div>
+          <div class="cbcap"><span id="cbCapHashL">Hashrate since genesis</span><span id="cbCapHashR"></span></div>
+        </section>
+        <section class="panel cbpanel">
+          <h2>RandomX epoch</h2>
+          <dl class="cbkv" id="cbDlEpoch"></dl>
+          <div class="bar cb-meter" id="cbEpochMeter"><i class="meter-fill"></i></div>
+        </section>
+        <section class="panel cbpanel">
+          <h2>Trading</h2>
+          <p class="cbnote">Don’t buy scruple. Mine it.</p>
+        </section>
+      </div>
+
+      <div class="cbcol">
+        <section class="panel cbpanel">
+          <h2>Mempool</h2>
+          <dl class="cbkv" id="cbDlMempool"></dl>
+        </section>
+        <section class="panel cbpanel">
+          <h2>Transactions</h2>
+          <dl class="cbkv" id="cbDlTx"></dl>
+          <div class="cbchart" id="cbChartTx" role="img" aria-label="Transactions per hour over last 48 hours"></div>
+          <div class="cbcap"><span id="cbCapTxL">Transactions per hour, last 48h</span><span id="cbCapTxR"></span></div>
+        </section>
+        <section class="panel cbpanel">
+          <h2>Node</h2>
+          <dl class="cbkv" id="cbDlNode"></dl>
+        </section>
+      </div>
+    </div>
+
+    <div class="cb-foot">
+      <span class="dimtxt">Tip hash</span>
+      <code id="cbFullTipHash">—</code>
+      <span class="spacer"></span>
+      <span class="dimtxt">Read from public chain snapshot cross-checked with our node</span>
+    </div>
+  </div>
+
+  <div id="pageSkyline" class="hidden">
+    <div class="skl-headbar">
+      <div class="chain-brand">
+        <h2 class="rl-page-title">Hashrate skyline</h2>
+        <span class="dimtxt" id="sklHeadlineSub">Real H/s candles · click a candle to see who moved it</span>
+      </div>
+      <div class="chain-meta">
+        <div class="tabstrip" id="sklRangeTabs" role="group" aria-label="Skyline window">
+          <button data-h="6" type="button">6h</button>
+          <button data-h="24" class="on" type="button">24h</button>
+          <button data-h="168" type="button">7d</button>
+          <button data-h="720" type="button">30d</button>
+          <button data-h="0" type="button">All</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel skl-scopebar">
+      <div class="ctrlgrp">
+        <span class="dimtxt skl-scopelbl">Scope</span>
+        <div class="tabstrip" id="sklScopeTabs" role="group" aria-label="Skyline scope">
+          <button data-s="network" type="button">Whole chain</button>
+          <button data-s="fleet" class="on" type="button">My fleet</button>
+          <button data-s="solo" type="button">Solo miner</button>
+          <button data-s="worker" type="button">Pool worker</button>
+        </div>
+        <select id="sklWorkerSel" class="selin hidden" aria-label="Select pool worker"></select>
+      </div>
+      <span class="dimtxt" id="sklScopeInfo">My miners combined H/s</span>
+    </div>
+
+    <div class="skl-layout">
+      <aside class="skl-rail">
+        <div class="panel skl-rpanel" id="sklMoversPanel">
+          <div class="panelhead"><h2>Movers (workers)</h2></div>
+          <div class="skl-rail-list" id="sklMovers"></div>
+        </div>
+        <div class="panel skl-rpanel hidden" id="sklNetPanel">
+          <div class="panelhead"><h2>Chain pace</h2></div>
+          <dl class="kv skl-pkv">
+            <dt>Blocks in span</dt><dd id="sklNbCount">—</dd>
+            <dt>Avg block</dt><dd id="sklNbAvg">—</dd>
+            <dt>Median block</dt><dd id="sklNbMed">—</dd>
+            <dt>Fastest</dt><dd id="sklNbMin">—</dd>
+            <dt>Slowest</dt><dd id="sklNbMax">—</dd>
+            <dt>Target</dt><dd>5:00 (300s)</dd>
+          </dl>
+        </div>
+        <div class="panel skl-rpanel">
+          <div class="panelhead"><h2>Solo blocks</h2></div>
+          <div class="skl-rail-list" id="sklBlockList"></div>
+        </div>
+      </aside>
+
+      <div class="skl-center panel">
+        <div class="skl-ctrl-row">
+          <span class="dimtxt" id="sklSpanNote">—</span>
+          <div class="ctrlgrp">
+            <button id="sklLatestBtn" class="btn" type="button">Inspect latest candle</button>
+            <button id="sklZoomOut" class="btn" type="button" title="Zoom out">−</button>
+            <button id="sklZoomIn" class="btn" type="button" title="Zoom in">+</button>
+            <button id="sklResetBtn" class="btn hidden" type="button">Reset zoom</button>
+          </div>
+        </div>
+        <div class="skl-stage" id="sklStage">
+          <canvas id="sklCanvas" role="img" aria-label="Fleet hashrate candle skyline over water; click a candle for contributor breakdown"></canvas>
+          <div id="sklTip" class="skl-tip hidden"></div>
+        </div>
+        <div class="skl-legend">
+          <span><i class="skl-sw skl-sw-v"></i>H/s rose</span>
+          <span><i class="skl-sw skl-sw-b"></i>H/s fell</span>
+          <span class="dimtxt">▲ buoy on waterline: your solo block</span>
+          <span class="dimtxt">bars at bottom: work GH · wheel: zoom · drag: pan · dbl-click: reset</span>
+        </div>
+      </div>
+
+      <aside class="skl-rail">
+        <div class="panel skl-rpanel">
+          <div class="panelhead"><h2>Pulse</h2></div>
+          <dl class="kv skl-pkv">
+            <dt>Window avg</dt><dd id="sklPulseAvg">—</dd>
+            <dt>Peak</dt><dd id="sklPulsePeak">—</dd>
+            <dt>Floor</dt><dd id="sklPulseLow">—</dd>
+          </dl>
+          <div id="sklSplitBox">
+            <div class="skl-sep">Solo against Pool</div>
+            <div class="skl-split"><i id="sklSoloBar"></i><i id="sklPoolBar"></i></div>
+            <div class="skl-split-lbl"><span id="sklSoloPct">—</span><span id="sklPoolPct">—</span></div>
+          </div>
+          <div id="sklPaceBox" class="hidden">
+            <div class="skl-sep">Pace vs target</div>
+            <div class="skl-split"><i id="sklPaceBar"></i></div>
+            <div class="skl-split-lbl"><span id="sklPaceVs">—</span><span>target 5:00</span></div>
+          </div>
+          <div class="skl-sep">Biggest moves (click to zoom)</div>
+          <button id="sklBigRise" class="skl-pbtn" type="button"><strong>—</strong><span>—</span></button>
+          <button id="sklBigDrop" class="skl-pbtn" type="button"><strong>—</strong><span>—</span></button>
+          <div class="skl-sep">Work &amp; ledger</div>
+          <dl class="kv skl-pkv">
+            <dt>Work done</dt><dd id="sklWorkGh">—</dd>
+            <dt>Pool unpaid</dt><dd id="sklPoolPend">—</dd>
+          </dl>
+        </div>
+      </aside>
+    </div>
+
+    <div class="panel hidden" id="sklInside">
+      <div class="panelhead">
+        <h2 id="sklInTitle">Who moved it</h2>
+        <div class="ctrlgrp">
+          <button id="sklInZoom" class="btn" type="button">Zoom to candle</button>
+          <button id="sklInClose" class="btn" type="button">Close</button>
+        </div>
+      </div>
+      <dl class="kv skl-in-kv">
+        <dt>Avg fleet H/s</dt><dd id="sklInTotal">—</dd>
+        <dt>Solo avg (Δ)</dt><dd id="sklInSolo">—</dd>
+        <dt>Pool avg (Δ)</dt><dd id="sklInPool">—</dd>
+        <dt>Coverage</dt><dd id="sklInSamples">—</dd>
+      </dl>
+      <div class="skl-in-grid" id="sklInContribGrid">
+        <div class="skl-bub-wrap" id="sklBubWrap">
+          <canvas id="sklBubCanvas" role="img" aria-label="Contributors to hashrate change, biggest average H/s first"></canvas>
+          <div id="sklInTip" class="skl-tip hidden"></div>
+        </div>
+        <div class="tblwrap">
+          <table>
+            <thead><tr><th class="vs-l">Contributor</th><th>Now avg</th><th>Prior avg</th><th>Δ H/s</th><th>Share</th></tr></thead>
+            <tbody id="sklContribBody"></tbody>
+          </table>
+        </div>
+      </div>
+      <div id="sklInBlocks"></div>
+      <div id="sklInNetGrid" class="skl-netgrid hidden">
+        <div class="skl-netkv">
+          <div class="stat"><div class="l">BLOCKS IN WINDOW</div><div class="v" id="sklNwBlocks">—</div></div>
+          <div class="stat"><div class="l">AVG BLOCK TIME</div><div class="v" id="sklNwAvg">—</div></div>
+          <div class="stat"><div class="l">MEDIAN BLOCK</div><div class="v" id="sklNwMed">—</div></div>
+          <div class="stat"><div class="l">FASTEST / SLOWEST</div><div class="v" id="sklNwFS">—</div></div>
+          <div class="stat"><div class="l">VS 5:00 TARGET</div><div class="v" id="sklNwVs">—</div></div>
+          <div class="stat"><div class="l">CHAIN WORK</div><div class="v" id="sklNwWork">—</div></div>
+        </div>
+        <div class="skl-iv-tables">
+          <div class="tblwrap">
+            <div class="subhead">Fastest intervals in window</div>
+            <table><thead><tr><th>Block height</th><th>Interval</th></tr></thead><tbody id="sklFastBody"></tbody></table>
+          </div>
+          <div class="tblwrap">
+            <div class="subhead">Slowest intervals in window</div>
+            <table><thead><tr><th>Block height</th><th>Interval</th></tr></thead><tbody id="sklSlowBody"></tbody></table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="pageField" class="hidden">
+    <div class="panel fld-top-panel">
+      <div class="fld-topbar">
+        <div class="fld-search">
+          <span class="fld-glyph">⌕</span>
+          <input id="fldSearch" class="fld-input" type="search" autocomplete="off" placeholder="Filter by rank (#15) or full address, or worker name">
+          <button id="fldSearchGo" class="btn fld-go" type="button">Filter</button>
+          <button id="fldSearchClear" class="btn" type="button">Clear</button>
+        </div>
+        <div class="chain-meta">
+          <div class="tabstrip" id="fldEntityTabs" role="group" aria-label="Field entities">
+            <button data-mode="holders" class="on" type="button">Holders</button>
+            <button data-mode="active" type="button">Active</button>
+            <button data-mode="workers" type="button">Workers</button>
+          </div>
+          <span class="dimtxt" id="fldCount">—</span>
+        </div>
+      </div>
+      <div class="fld-marquee" aria-label="Field highlights ticker">
+        <div class="fld-marquee-track" id="fldTickerTrack"></div>
+      </div>
+    </div>
+
+    <div class="panel fld-main-panel">
+      <div class="fld-stage" id="fldStage">
+        <canvas id="fldCanvas" role="img" aria-label="Bubble field of wallets or workers; hover for stats, click for detail"></canvas>
+        <div id="fldTip" class="skl-tip hidden"></div>
+        <div class="fld-stage-status"><span id="fldNextRead">Loading…</span></div>
+        <div id="fldHelp" class="fld-help hidden">
+          <div class="fld-help-title">How to read the field</div>
+          <ul>
+            <li><b>Position:</b> X is net flow balance (ins vs outs for holders, hours today for workers). Y is true axis value shown on the left.</li>
+            <li><b>Size:</b> bubble area scales with balance, transaction count or worker hashrate.</li>
+            <li><b>Ring:</b> outer ring violet = incoming (or accepted) share; grey = outgoing (or rejected).</li>
+            <li><b>Orbit glow:</b> leaders, selected bubbles and watched items get rotating orbit rings.</li>
+            <li><b>Click:</b> open full detail below with full unabbreviated address and ☆ Watch.</li>
+          </ul>
+        </div>
+      </div>
+      <div id="fldCardsWrap" class="fld-cards-wrap hidden">
+        <div class="panelhead"><h2>Cards view</h2><span class="dimtxt" id="fldCardNote"></span></div>
+        <div class="fld-cards" id="fldCards"></div>
+      </div>
+
+      <div class="fld-dock" role="toolbar" aria-label="Field view controls">
+        <button id="fldBtnField" class="on" type="button">FIELD</button>
+        <button id="fldBtnCards" type="button">CARDS</button>
+        <span class="fld-dsep"></span>
+        <button id="fldBtnFilters" type="button">FILTERS</button>
+        <button id="fldBtnHelp" type="button" title="How to read the field">?</button>
+      </div>
+
+      <div id="fldFiltersBar" class="fld-filters hidden">
+        <div class="fld-frow" id="fldFMinRow">
+          <label for="fldMinBal">Min balance</label>
+          <select id="fldMinBal" class="selin">
+            <option value="0">All top 250</option>
+            <option value="1">≥ 1 XSL</option>
+            <option value="10">≥ 10 XSL</option>
+            <option value="25">≥ 25 XSL</option>
+            <option value="50">≥ 50 XSL</option>
+          </select>
+        </div>
+        <div class="fld-frow" id="fldFFlowRow">
+          <label for="fldFlow">Flow</label>
+          <select id="fldFlow" class="selin">
+            <option value="all">All flow</option>
+            <option value="inflow">Net inflow</option>
+            <option value="outflow">Net outflow</option>
+          </select>
+        </div>
+        <label class="chkrow fld-fchk"><input id="fldHideMs" type="checkbox"> Hide multisig</label>
+      </div>
+    </div>
+
+    <div class="panel hidden" id="fldDetail">
+      <div class="panelhead">
+        <h2 id="fldDT">Detail</h2>
+        <div class="ctrlgrp">
+          <span id="fldDTags"></span>
+          <button id="fldDW" class="btn" type="button">☆ Watch</button>
+          <button id="fldDRich" class="btn" type="button">Open in Rich List</button>
+          <button id="fldDClose" class="btn" type="button">Close</button>
+        </div>
+      </div>
+      <div class="addrbar fld-addrbar">
+        <div class="addrbar-lbl">full address <button id="fldCopyAddr" class="btn fld-copy" type="button">Copy</button></div>
+        <code id="fldDAddr"></code>
+      </div>
+      <dl class="kv fld-dkv" id="fldDKv"></dl>
+    </div>
+
+    <div class="fld-bottom-grid">
+      <div class="panel">
+        <div class="panelhead"><h2>★ Watching</h2><span class="dimtxt">browser only</span></div>
+        <div class="fld-chips" id="fldWatch"></div>
+      </div>
+      <div class="panel">
+        <div class="panelhead"><h2>Opened lately</h2><span class="dimtxt">this session</span></div>
+        <div class="fld-chips" id="fldRecent"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="pageRich" class="hidden">
+    <div class="chain-topbar">
+      <div class="chain-brand">
+        <h2 class="rl-page-title">Scruple rich list</h2>
+        <span class="pill" id="rlNet">mainnet</span>
+        <span class="chip" id="rlHeight">Block —</span>
+        <span class="dimtxt">· <span id="rlTipAge">—</span></span>
+      </div>
+      <div class="chain-meta">
+        <span class="chip ok" id="rlFreshChip">loading…</span>
+        <span class="pill hidden" id="rlNodeChip"></span>
+        <button id="rlJumpMine" class="btn" type="button">Jump to my wallets</button>
+      </div>
+    </div>
+
+    <div class="rl-tiles" id="rlTiles"></div>
+
+    <div class="panel rl-pos-panel">
+      <div class="panelhead">
+        <h2>your position on the rich list</h2>
+        <div class="ctrlgrp">
+          <div id="rlPosSummary" class="rl-pos-sum"></div>
+          <button id="rlPosRefresh" class="btn" type="button" title="Refetch positions from server (live on-chain balances update with each 60s collector push)">Refresh</button>
+        </div>
+      </div>
+      <div class="rl-wcards" id="rlWalletCards"></div>
+      <div class="rl-thresholds dimtxt" id="rlThresholds"></div>
+      <div class="rl-lookup">
+        <input id="rlLookupInput" class="input" type="text" placeholder="Paste any Scruple address (full address) to check its rich list position" autocomplete="off">
+        <button id="rlLookupBtn" class="btn" type="button">Check position</button>
+      </div>
+      <div id="rlLookupResult"></div>
+    </div>
+
+    <div class="rl-charts">
+      <div class="panel">
+        <div class="panelhead">
+          <h2>Share held by the largest addresses</h2>
+          <div class="tabstrip" id="rlConcTabs" role="group" aria-label="Concentration range">
+            <button data-days="7" class="on" type="button">7 days</button>
+            <button data-days="30" type="button">1 month</button>
+            <button data-days="182" type="button">6 months</button>
+            <button data-days="365" type="button">1 year</button>
+          </div>
+        </div>
+        <p class="rl-about dimtxt">Falling means coins are spreading out.</p>
+        <div class="rl-legend" id="rlConcLegend"></div>
+        <div class="rl-cgrid">
+          <div class="y-axis" id="rlConcYAxis"></div>
+          <div class="rl-plot" id="rlConcPlot"></div>
+          <div class="x-axis" id="rlConcXAxis"></div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panelhead">
+          <h2>Coins unmoved</h2>
+          <div class="tabstrip" id="rlStillTabs" role="group" aria-label="Coin age threshold">
+            <button data-age="0" class="on" type="button">7 days</button>
+            <button data-age="1" type="button">1 month</button>
+            <button data-age="2" type="button">6 months</button>
+            <button data-age="3" type="button">1 year</button>
+          </div>
+        </div>
+        <p class="rl-about dimtxt">Share of supply. High means saving. Buttons set minimum coin age.</p>
+        <div class="rl-legend" id="rlStillLegend"></div>
+        <div class="rl-cgrid">
+          <div class="y-axis" id="rlStillYAxis"></div>
+          <div class="rl-plot" id="rlStillPlot"></div>
+          <div class="x-axis" id="rlStillXAxis"></div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panelhead">
+          <h2>Who mines new coins</h2>
+          <div class="tabstrip" id="rlMineTabs" role="group" aria-label="Mining distribution range">
+            <button data-days="7" class="on" type="button">7 days</button>
+            <button data-days="30" type="button">1 month</button>
+            <button data-days="182" type="button">6 months</button>
+            <button data-days="365" type="button">1 year</button>
+          </div>
+        </div>
+        <p class="rl-about dimtxt">Pools split each reward 3 or more ways. <span id="rlMineSub"></span></p>
+        <div class="rl-pie-wrap">
+          <div class="rl-pie-box" id="rlMinePlot"></div>
+          <div class="rl-pie-leg" id="rlMineLegend"></div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panelhead">
+          <h2>Distribution</h2>
+          <span class="note dimtxt">balance bands</span>
+        </div>
+        <div class="tblwrap rl-distwrap">
+          <table>
+            <thead><tr>
+              <th class="rl-l">Balance, XSL</th><th>Addresses</th><th>% addresses</th><th>Coins, XSL</th><th>% coins</th><th></th>
+            </tr></thead>
+            <tbody id="rlDistBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel" id="rlTopPanel">
+      <div class="panelhead">
+        <h2 id="rlTopTitle">Top 100</h2>
+        <span class="dimtxt">dates UTC · click address to copy full</span>
+      </div>
+      <div class="rl-tblbar">
+        <div class="tabstrip" id="rlModeTabs">
+          <button id="rlF100" class="on" type="button">Top 100</button>
+          <button id="rlFAll" type="button">Top 1,000</button>
+          <button id="rlFMine" type="button">Your wallets</button>
+        </div>
+        <input id="rlTableSearch" class="input rl-search" type="text" placeholder="Filter address or rank…" autocomplete="off">
+      </div>
+      <div class="tblwrap rl-topwrap">
+        <table>
+          <thead><tr>
+            <th class="rl-l">#</th><th class="rl-l">Address</th><th>Balance, XSL</th><th>% of coins</th>
+            <th>First in</th><th>Last in</th><th>Ins</th><th>First out</th><th>Last out</th><th>Outs</th>
+          </tr></thead>
+          <tbody id="rlTopBody"></tbody>
+        </table>
+      </div>
+      <div class="rl-morebar">
+        <button id="rlMoreBtn" class="btn hidden" type="button">Show 100 more</button>
+      </div>
+    </div>
+
+    <div class="panel rl-proof-panel">
+      <dl class="kv" id="rlProof"></dl>
+    </div>
+  </div>
+
+  <div id="pageWallets" class="hidden">
+    <div class="pw-head">
+      <div>
+        <h2 class="pw-h2">Private Wallets &amp; Activity</h2>
+        <p class="pw-muted">User-given wallets · block-delta indexed · server-gated · never in public telemetry or URLs.</p>
+      </div>
+    </div>
+
+    <div id="pwOffCard" class="panel hidden">
+      <h3>Private wallets are disabled</h3>
+      <p class="pw-muted">Enable with <code>private_wallets.enabled = true</code> and a private page token on the server, and <code>[private_wallets] addresses</code> on the collector. Private addresses and balances never enter public watch-only totals, pool URLs, or telemetry JSONL logs.</p>
+    </div>
+
+    <div id="pwLockCard" class="panel pw-lockbox hidden">
+      <h3>Unlock private wallets</h3>
+      <p class="pw-muted">Enter the private page passphrase to view user-given wallet totals and activity. Unlock uses an HttpOnly, revocable session cookie — never stored in localStorage or the URL.</p>
+      <div class="pw-lockrow">
+        <input id="pwTokenInput" class="pw-input" type="password" autocomplete="off" placeholder="Private page passphrase">
+        <button id="pwUnlockBtn" class="primarybtn" type="button">Unlock</button>
+      </div>
+      <div id="pwUnlockErr" class="pw-err"></div>
+      <p class="pw-fine">Session lasts up to 2 hours and can be revoked immediately with Lock. Private balances and activity can also be masked in place with Hide balances.</p>
+    </div>
+
+    <div id="pwMain" class="hidden">
+      <div class="pw-bar">
+        <span class="pw-okchip">Private · session unlocked</span>
+        <span id="pwAgeChip" class="chip">—</span>
+        <div id="pwWinTabs" class="pw-tabs" role="tablist">
+          <button class="on" data-win="24" type="button">24h</button>
+          <button data-win="168" type="button">7d</button>
+          <button data-win="all" type="button">All indexed</button>
+        </div>
+        <span class="spacer"></span>
+        <button id="pwHideBalBtn" class="btn" type="button">Hide balances</button>
+        <button id="pwRefreshBtn" class="btn" type="button">Refresh</button>
+        <button id="pwLockBtn" class="btn" type="button">Lock</button>
+      </div>
+
+      <div class="pw-tiles">
+        <div class="panel pw-tile"><div class="pw-k">Combined balance</div><div id="pwTotCombined" class="pw-big">—</div><div class="pw-sub">Mature + immature (live UTXO set)</div></div>
+        <div class="panel pw-tile"><div class="pw-k">Mature balance</div><div id="pwTotMature" class="pw-big">—</div><div class="pw-sub">Spendable on-chain now</div></div>
+        <div class="panel pw-tile"><div class="pw-k">Immature coinbase</div><div id="pwTotImmature" class="pw-big">—</div><div class="pw-sub">Awaiting maturity blocks</div></div>
+        <div class="panel pw-tile"><div id="pwNetLabel" class="pw-k">Net flow (24h)</div><div id="pwTotNet" class="pw-big">—</div><div class="pw-sub">External net · internal transfers net out</div></div>
+        <div class="panel pw-tile"><div class="pw-k">Tracked wallets</div><div id="pwTotWallets" class="pw-big">—</div><div id="pwLabelsSub" class="pw-sub">—</div></div>
+      </div>
+
+      <div id="pwCovBox" class="pw-cov"><span id="pwCovText">—</span></div>
+      <div id="pwCards" class="pw-cards"></div>
+
+      <div class="panel pw-panel">
+        <div class="pw-phead">
+          <h3>Balance history</h3>
+          <select id="pwChartSel" class="pw-sel"></select>
+          <span class="spacer"></span>
+          <span class="pw-fine">Exact per-block net deltas anchored to live UTXO balance</span>
+        </div>
+        <div id="pwChartWrap" class="pw-chartbox">
+          <svg id="pwChartSvg" viewBox="0 0 1000 250" preserveAspectRatio="none" aria-hidden="true"></svg>
+          <div id="pwYAxis" class="pw-yaxis"></div>
+          <div id="pwCross" class="pw-cross hidden"></div>
+          <div id="pwTip" class="pw-tip hidden"></div>
+        </div>
+      </div>
+
+      <div class="panel pw-panel">
+        <div class="pw-phead">
+          <h3>Activity</h3>
+          <div id="pwKindTabs" class="pw-tabs" role="tablist">
+            <button class="on" data-kind="all" type="button">All</button>
+            <button data-kind="received" type="button">Received</button>
+            <button data-kind="sent" type="button">Sent</button>
+            <button data-kind="mined" type="button">Mined</button>
+          </div>
+          <select id="pwActWalletSel" class="pw-sel"></select>
+          <span class="spacer"></span>
+          <span id="pwActCount" class="pw-muted">—</span>
+        </div>
+        <div class="pw-twrap">
+          <table class="tbl pw-tbl">
+            <thead><tr><th>Time (UTC)</th><th>Wallet</th><th>Type</th><th class="r">Net XSL</th><th>Block (conf.)</th><th>Full TxID (click to copy)</th></tr></thead>
+            <tbody id="pwActBody"></tbody>
+          </table>
+        </div>
+        <div class="pw-tfoot">
+          <button id="pwMoreBtn" class="btn hidden" type="button">Show 100 more</button>
+          <span class="pw-fine">Latest 500 indexed events across tracked wallets · full TxIDs &amp; addresses, click to copy</span>
+        </div>
+      </div>
+      <p class="pw-fine pw-footnote">Private wallet totals and activity live only on this unlocked page (RAM-only on this dashboard server). Managed on the collector in <code>[private_wallets]</code> of <code>scruple-os.toml</code>; edits sync on the next 60s collector cycle.</p>
     </div>
   </div>
 
@@ -248,8 +946,8 @@
 
 <div id="gate" class="hidden">
   <div class="gatebox">
-    <img src="static/assets/badge-128.png" alt="" class="gatebadge">
-    <h1>SCRUPLE<span>OS ℈</span></h1>
+    <img src="static/assets/badge-128.png?v=1.0.0" alt="" class="gatebadge">
+    <h1>SCRUPLE<span>OS</span><svg class="hdr-xsl" aria-hidden="true"><use href="#xsl-glyph"/></svg></h1>
     <p>Protected dashboard. Sign in with your whitelisted Nostr identity.</p>
 
     <div id="loginTabs" class="logintabs hidden">
@@ -310,7 +1008,10 @@
       </div>
       <div class="cfg-sec">
         <h3>Pool Tracking &amp; Privacy</h3>
-        <label class="chkrow"><input id="setPoolMiner" type="checkbox"> Track pool workers on scruple.eu</label>
+        <label class="chkrow"><input id="setPoolMiner" type="checkbox"> Track pool workers on pool</label>
+        <div id="setPoolUrlRow" class="cfg-row">
+          <input id="setPoolUrl" class="input" type="text" placeholder="Pool stats API URL" autocomplete="off">
+        </div>
         <label class="chkrow"><input id="setMaskAddr" type="checkbox"> Mask wallet addresses in dashboard</label>
       </div>
       <div id="cfgNodeSec" class="cfg-sec">
@@ -354,5 +1055,10 @@
 </div>
 
 <script src="static/app.js"></script>
+<script src="static/chain.js"></script>
+<script src="static/richlist.js"></script>
+<script src="static/skyline.js"></script>
+<script src="static/field.js"></script>
+<script src="static/wallets.js"></script>
 </body>
 </html>

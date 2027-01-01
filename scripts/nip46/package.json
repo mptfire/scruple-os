@@ -1,0 +1,12 @@
+{
+  "name": "scruple-os-nip46-bundle",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "nostr-tools": "2.26.1",
+    "qrcode": "1.5.4"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

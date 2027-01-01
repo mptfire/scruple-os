@@ -1,12 +1,13 @@
 services:
   scruple-os:
     build: .
+    image: ${SCRUPLE_OS_IMAGE:-scruple-os:1.0.0}
     container_name: scruple-os
     restart: unless-stopped
     user: "1000:1000"
     read_only: true
     tmpfs:
-      - /tmp
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
     cap_drop:
       - ALL
     security_opt:
@@ -14,18 +15,39 @@ services:
     ports:
       - "127.0.0.1:8787:8787"
     volumes:
-      - ./data:/data
+      - scruple-os-data:/data
     environment:
-      # Default server mode requires SCRUPLE_OS_ALLOWED_NPUBS=npub1... (fail-closed).
-      # For local-only testing on 127.0.0.1:8787 without Nostr auth:
-      #   SCRUPLE_OS_MODE=local SCRUPLE_OS_UNSAFE_LAN_NO_AUTH=true docker compose up -d
-      SCRUPLE_OS_MODE: "${SCRUPLE_OS_MODE:-server}"
+      # Local loopback preset (default in .env.example):
+      #   SCRUPLE_OS_MODE=local SCRUPLE_OS_AUTH_MODE=none SCRUPLE_OS_UNSAFE_LAN_NO_AUTH=true
+      # LAN/TLS preset: SCRUPLE_OS_MODE=server SCRUPLE_OS_AUTH_MODE=nostr (+ ALLOWED_NPUBS + EXPECTED_URL)
+      SCRUPLE_OS_MODE: "${SCRUPLE_OS_MODE:-local}"
       SCRUPLE_OS_DEPLOY_TARGET: "${SCRUPLE_OS_DEPLOY_TARGET:-local}"
       SCRUPLE_OS_BIND: "0.0.0.0"
       SCRUPLE_OS_PORT: "8787"
-      SCRUPLE_OS_UNSAFE_LAN_NO_AUTH: "${SCRUPLE_OS_UNSAFE_LAN_NO_AUTH:-false}"
-      SCRUPLE_OS_AUTH_MODE: "${SCRUPLE_OS_AUTH_MODE:-nostr}"
+      SCRUPLE_OS_BASE_PATH: "${SCRUPLE_OS_BASE_PATH:-/}"
+      SCRUPLE_OS_BEHIND_TLS: "${SCRUPLE_OS_BEHIND_TLS:-false}"
+      SCRUPLE_OS_UNSAFE_LAN_NO_AUTH: "${SCRUPLE_OS_UNSAFE_LAN_NO_AUTH:-true}"
+      SCRUPLE_OS_TRUST_PROXY_HEADERS: "${SCRUPLE_OS_TRUST_PROXY_HEADERS:-false}"
+      SCRUPLE_OS_AUTH_MODE: "${SCRUPLE_OS_AUTH_MODE:-none}"
       SCRUPLE_OS_ALLOWED_NPUBS: "${SCRUPLE_OS_ALLOWED_NPUBS:-}"
       SCRUPLE_OS_EXPECTED_URL: "${SCRUPLE_OS_EXPECTED_URL:-}"
-      SCRUPLE_OS_BEHIND_TLS: "${SCRUPLE_OS_BEHIND_TLS:-false}"
+      SCRUPLE_OS_NIP46_ENABLED: "${SCRUPLE_OS_NIP46_ENABLED:-false}"
       SCRUPLE_OS_LOG_DIR: "/data/logs"
+      SCRUPLE_OS_INGEST_ENABLED: "${SCRUPLE_OS_INGEST_ENABLED:-false}"
+      SCRUPLE_OS_INGEST_RIG_TOKENS: "${SCRUPLE_OS_INGEST_RIG_TOKENS:-}"
+      SCRUPLE_OS_INGEST_TOKENS_FILE: "${SCRUPLE_OS_INGEST_TOKENS_FILE:-/data/ingest-tokens.toml}"
+      SCRUPLE_OS_WATCH_ONLY_ADDRESSES: "${SCRUPLE_OS_WATCH_ONLY_ADDRESSES:-}"
+      SCRUPLE_OS_WATCH_ONLY_MASK: "${SCRUPLE_OS_WATCH_ONLY_MASK:-false}"
+      SCRUPLE_OS_WATCH_ONLY_LABELS: "${SCRUPLE_OS_WATCH_ONLY_LABELS:-}"
+      SCRUPLE_OS_POOL_API_URL: "${SCRUPLE_OS_POOL_API_URL:-}"
+      SCRUPLE_OS_CHAIN_BOARD_URL: "${SCRUPLE_OS_CHAIN_BOARD_URL:-}"
+      SCRUPLE_OS_RICHLIST_URL: "${SCRUPLE_OS_RICHLIST_URL:-}"
+      SCRUPLE_OS_RICHLIST_EXTRA_ADDRESSES: "${SCRUPLE_OS_RICHLIST_EXTRA_ADDRESSES:-}"
+      SCRUPLE_OS_RICHLIST_LABELS: "${SCRUPLE_OS_RICHLIST_LABELS:-}"
+      SCRUPLE_OS_PRIVATE_WALLETS_ENABLED: "${SCRUPLE_OS_PRIVATE_WALLETS_ENABLED:-false}"
+      SCRUPLE_OS_PRIVATE_PAGE_TOKEN_HASH: "${SCRUPLE_OS_PRIVATE_PAGE_TOKEN_HASH:-}"
+      SCRUPLE_OS_VPS_UNMASK_ADDRESSES: "${SCRUPLE_OS_VPS_UNMASK_ADDRESSES:-false}"
+      SCRUPLE_OS_METRICS_ENABLED: "${SCRUPLE_OS_METRICS_ENABLED:-false}"
+
+volumes:
+  scruple-os-data:
