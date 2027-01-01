@@ -179,7 +179,8 @@ def test_toml_literal_control_char_escaping_and_finite_float() -> None:
     import tomllib
     from scruple_os.config import _toml_literal
 
-    raw = f'v = {_toml_literal("line1\\nline2\\r\\t\\\"q\\\"")}\n'
+    raw_val = 'line1\\nline2\\r\\t\\"q\\"'
+    raw = f'v = {_toml_literal(raw_val)}\n'
     # Test actual control chars too
     val = 'line1\nline2\r\t"q"\\'
     parsed = tomllib.loads(f"v = {_toml_literal(val)}\n")
